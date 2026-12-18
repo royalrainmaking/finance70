@@ -5313,6 +5313,124 @@ function resolveSubAct(catCodes, configuredSubAct) {
   if (codes.length > 0 && codes.every(isCatC)) return SUB_ACT_CAT_C;
   return configuredSubAct;
 }
+
+// ── เลือกกิจกรรมย่อยก่อนพิมพ์ตรายาง: plan = ตามแผน, supply = ด้านการพัสดุ, none = ไม่มีกิจกรรมย่อย ──
+const SUB_ACT_MODES = ['plan', 'supply', 'none'];
+const SUB_ACT_BLANK = '..............................'; // ไม่มีกิจกรรมย่อย = เว้นจุดไข่ปลาไว้
+function getSubActForMode(mode, planSubAct) {
+  if (mode === 'supply') return SUB_ACT_CAT_C;
+  if (mode === 'none') return SUB_ACT_BLANK;
+  return planSubAct || '';
+}
+function suggestSubActMode(catCodes) {
+  return resolveSubAct(catCodes || [], null) === SUB_ACT_CAT_C ? 'supply' : 'plan';
+}
+function getRememberedSubActMode(planKey) {
+  try {
+    const m = localStorage.getItem('stamp_subact_mode_' + (planKey || ''));
+    return SUB_ACT_MODES.includes(m) ? m : null;
+  } catch (e) { return null; }
+}
+function setRememberedSubActMode(planKey, mode) {
+  try {
+    if (mode) localStorage.setItem('stamp_subact_mode_' + (planKey || ''), mode);
+    else localStorage.removeItem('stamp_subact_mode_' + (planKey || ''));
+  } catch (e) { }
+}
+function getInitialSubActMode(planKey, catCodes) {
+  return getRememberedSubActMode(planKey) || suggestSubActMode(catCodes);
+}
+function escStampHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+// บรรทัดกิจกรรมหลัก + กิจกรรมย่อย: ถ้าไม่พอบรรทัดเดียว กิจกรรมย่อยขึ้นบรรทัดใหม่ทั้งก้อน และถ้ายังยาวเกินกรอบ ให้ตัดขึ้นบรรทัดใหม่ภายในกรอบ
+function buildStampActLineHtml(act, subAct, actId, subActId) {
+  const idAttr = (x) => x ? ` id="${x}"` : '';
+  return `<div class="stamp-line stamp-flex" style="display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:10px; white-space:normal;">` +
+    `<span style="max-width:100%; overflow-wrap:break-word;"><b>กิจกรรมหลัก : </b><span${idAttr(actId)} style="color:#001f60;">${act}</span></span>` +
+    (subAct ? `<span style="max-width:100%; overflow-wrap:break-word;"><b>กิจกรรมย่อย : </b><span${idAttr(subActId)} style="color:#001f60;">${subAct}</span></span>` : '') +
+    `</div>`;
+}
+function buildSubActChooserStamp(d, subAct) {
+  return `<div style="position:relative; background:#fff; border:2px solid #001f60; border-radius:3px; padding:8px 10px; width:365px; max-width:100%; box-sizing:border-box; text-align:left; font-family:'Sarabun','TH Sarabun PSK',sans-serif; font-size:11px; font-weight:700; color:#001f60; line-height:1.45;">
+      <div style="position:absolute; top:-18px; left:0; font-size:11px; font-weight:bold;">${escStampHtml(d.itemTag)}</div>
+      <div class="stamp-line" style="white-space:normal;"><b>โดยเบิกจ่ายจากเงินงบประมาณรายจ่ายประจำปีงบประมาณ พ.ศ.๒๕</b>${escStampHtml(d.year)}</div>
+      <div class="stamp-line" style="white-space:normal;"><b>แผนงาน : </b>${escStampHtml(d.plan)}</div>
+      <div class="stamp-line" style="white-space:normal;"><b>${stampOutputPrefix(d.outputLabel)}</b>${escStampHtml(d.output)}</div>
+      ${buildStampActLineHtml(escStampHtml(d.act), escStampHtml(subAct))}
+      <div class="stamp-line" style="white-space:normal;"><b>${escStampHtml(d.expenseCat)}</b></div>
+      <div class="stamp-line" style="white-space:normal;"><b>ภายในวงเงินงบประมาณ เป็นจำนวนเงิน </b><span style="border-bottom:1px dotted #001f60; padding:0 4px;">${escStampHtml(d.amtNum)}</span> <b>บาท</b></div>
+      <div class="stamp-line" style="display:flex; align-items:center;"><b>(</b><span style="flex:1; text-align:center; border-bottom:1px dotted #001f60; margin:0 4px; min-height:14px;">${escStampHtml(d.amtBaht)}</span><b>)</b></div>
+    </div>`;
+}
+// popup เลือกกิจกรรมย่อย → คืนค่า Promise<'plan'|'supply'|'none'|null>
+function chooseStampSubActMode(opts) {
+  const planKey = opts.planKey || '';
+  const planSubAct = opts.planSubAct || '';
+  const suggested = suggestSubActMode(opts.catCodes || []);
+  const remembered = getRememberedSubActMode(planKey);
+  let mode = SUB_ACT_MODES.includes(opts.initialMode) ? opts.initialMode : (remembered || suggested);
+  const d = opts.preview || {};
+
+  const tag = (m) => m === suggested ? '<span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:6px; background:#dcfce7; color:#166534; margin-left:6px;">ระบบแนะนำ</span>' : '';
+  const quote = (t) => `<div style="display:inline-block; margin-top:6px; font-size:12px; padding:3px 10px; border-radius:6px; background:#f1f5f9; color:#001f60; font-weight:600; max-width:100%; overflow-wrap:break-word;">${t}</div>`;
+  const opt = (m, title, sub, q) => `
+    <div class="subact-opt" data-mode="${m}" style="display:flex; gap:12px; align-items:flex-start; padding:11px 13px; border:1px solid #cbd5e1; border-radius:10px; cursor:pointer; background:#fff; text-align:left;">
+      <div class="subact-dot" style="width:16px; height:16px; border-radius:50%; border:1.5px solid #94a3b8; margin-top:3px; flex-shrink:0; box-sizing:border-box;"></div>
+      <div style="min-width:0;">
+        <div style="font-size:14px; font-weight:700; color:#1e293b;">${title}${tag(m)}</div>
+        <div style="font-size:12px; color:#64748b; margin-top:2px;">${sub}</div>
+        ${q ? quote(q) : ''}
+      </div>
+    </div>`;
+
+  const html = `
+    <div style="font-size:12px; color:#64748b; text-align:left; margin-bottom:12px;">รายการ ${escStampHtml(d.itemTag || '-')} · ${escStampHtml(planKey || '-')}</div>
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      ${opt('plan', '1. กิจกรรมย่อยตามแผน', 'ใช้ข้อความที่ตั้งไว้ในตั้งค่าตรายางประจำแผน',
+        planSubAct ? 'กิจกรรมย่อย : ' + escStampHtml(planSubAct) : '<span style="color:#b45309;">ยังไม่ได้ตั้งข้อความกิจกรรมย่อยในแผนนี้</span>')}
+      ${opt('supply', '2. ด้านการพัสดุ', 'สำหรับงานจัดซื้อจัดจ้าง ครุภัณฑ์ สิ่งก่อสร้าง', 'กิจกรรมย่อย : ' + SUB_ACT_CAT_C)}
+      ${opt('none', '3. ไม่มีกิจกรรมย่อย', 'เว้นเป็นจุดไข่ปลาไว้ ไม่ระบุกิจกรรมย่อย', 'กิจกรรมย่อย : ' + SUB_ACT_BLANK)}
+    </div>
+    <div style="font-size:12px; color:#64748b; text-align:left; margin:16px 0 6px;">ตัวอย่างตรายาง</div>
+    <div id="subActChooserPreview" style="background:#f1f5f9; border:1px dashed #cbd5e1; border-radius:8px; padding:24px 12px 14px; display:flex; justify-content:center; overflow:hidden;"></div>
+    <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:#475569; margin-top:12px; cursor:pointer; text-align:left;">
+      <input type="checkbox" id="subActRemember" ${remembered ? 'checked' : ''}> จำตัวเลือกนี้ไว้เป็นค่าเริ่มต้นของแผนงานนี้
+    </label>`;
+
+  const paint = () => {
+    document.querySelectorAll('.subact-opt').forEach(el => {
+      const on = el.dataset.mode === mode;
+      el.style.border = on ? '2px solid #2563eb' : '1px solid #cbd5e1';
+      el.style.padding = on ? '10px 12px' : '11px 13px';
+      el.style.background = on ? '#eff6ff' : '#fff';
+      const dot = el.querySelector('.subact-dot');
+      if (dot) dot.style.border = on ? '5px solid #2563eb' : '1.5px solid #94a3b8';
+    });
+    const pv = document.getElementById('subActChooserPreview');
+    if (pv) pv.innerHTML = buildSubActChooserStamp(d, getSubActForMode(mode, planSubAct));
+  };
+
+  return Swal.fire({
+    title: 'เลือกกิจกรรมย่อยสำหรับตรายาง',
+    html: html,
+    width: '560px',
+    showCancelButton: true,
+    confirmButtonText: 'ถัดไป: ตั้งค่าพิมพ์ →',
+    cancelButtonText: 'ยกเลิก',
+    confirmButtonColor: '#001f60',
+    didOpen: () => {
+      document.querySelectorAll('.subact-opt').forEach(el => el.addEventListener('click', () => { mode = el.dataset.mode; paint(); }));
+      paint();
+    },
+    preConfirm: () => {
+      const rem = document.getElementById('subActRemember');
+      if (rem && rem.checked) setRememberedSubActMode(planKey, mode);
+      else if (remembered) setRememberedSubActMode(planKey, null);
+      return mode;
+    }
+  }).then(r => (r.isConfirmed ? r.value : null));
+}
 // ตรายาง: แผนงานยุทธศาสตร์มีหัวข้อ "ผลผลิต :" ส่วนแผนอื่นๆ แสดงชื่อโครงการเฉยๆ ไม่มีหัวข้อ
 function getStampOutputLabel(planKey) {
   return String(planKey || '').includes('ยุทธ') ? 'ผลผลิต' : '';
@@ -5509,10 +5627,13 @@ function openStampOnlineFromSelected(fromSidebar = false, id = null) {
   }
 }
 
-function openPrintPlanModal(id = null) {
+function openPrintPlanModal(id = null, opts = {}) {
   closeActionMenu();
 
   let selectedIds = [];
+  if (Array.isArray(opts.ids)) {
+    selectedIds = opts.ids.map(String);
+  } else {
   const checked = document.querySelectorAll('.row-checkbox:checked');
   if (checked.length > 0) {
     checked.forEach(cb => selectedIds.push(String(cb.dataset.id)));
@@ -5522,6 +5643,7 @@ function openPrintPlanModal(id = null) {
     }
   } else if (id) {
     selectedIds = [String(id)];
+  }
   }
 
   let targetPlan = currentPlan;
@@ -5562,12 +5684,33 @@ function openPrintPlanModal(id = null) {
   let defaultPlan = stampConfig.plan;
   let defaultOutput = stampConfig.output;
   let defaultAct = stampConfig.act;
-  let defaultSubAct = stampConfig.subAct;
-  if (selectedIds.length > 0 && cache && cache.entries) {
-    const selItems = cache.entries.filter(x => selectedIds.includes(String(x.id)));
-    defaultSubAct = resolveSubAct(selItems.map(it => it.catCode || it.category || it.code || ''), stampConfig.subAct);
-  }
   let defaultExpenseCat = stampConfig.expenseCat;
+  const subActCatCodes = (selectedIds.length > 0 && cache && cache.entries)
+    ? cache.entries.filter(x => selectedIds.includes(String(x.id))).map(it => it.catCode || it.category || it.code || '')
+    : [];
+
+  // ขั้นที่ 1: popup เลือกกิจกรรมย่อย (ตามแผน / ด้านการพัสดุ / ไม่มี) ก่อนเข้าหน้าพิมพ์
+  if (!opts.subActMode) {
+    chooseStampSubActMode({
+      planKey: targetPlan,
+      planSubAct: stampConfig.subAct,
+      catCodes: subActCatCodes,
+      initialMode: opts.initialMode,
+      preview: {
+        itemTag: defaultItemTag, year: defaultYear, plan: defaultPlan,
+        outputLabel: getStampOutputLabel(targetPlan), output: defaultOutput, act: defaultAct,
+        expenseCat: defaultExpenseCat, amtNum: defaultAmountNum, amtBaht: defaultAmountBaht
+      }
+    }).then(mode => { if (mode) openPrintPlanModal(id, { ids: selectedIds, subActMode: mode }); });
+    return;
+  }
+  const subActMode = opts.subActMode;
+  const defaultSubAct = getSubActForMode(subActMode, stampConfig.subAct);
+  const subActModeLabel = { plan: 'ตามแผน', supply: 'ด้านการพัสดุ', none: 'ไม่มีกิจกรรมย่อย' }[subActMode] || '';
+  window._reopenStampSubActChooser = () => {
+    Swal.close();
+    setTimeout(() => openPrintPlanModal(id, { ids: selectedIds, initialMode: subActMode }), 200);
+  };
 
   const modalHtml = `
     <svg style="position: absolute; width: 0; height: 0; pointer-events: none;">
@@ -5584,16 +5727,18 @@ function openPrintPlanModal(id = null) {
       </button>
     </div>
     
+    <div style="display:flex; align-items:center; gap:8px; font-size:12px; margin:-4px 0 12px; color:#475569; text-align:left;">
+      <span>กิจกรรมย่อย: <b style="color:#001f60;">${subActModeLabel}</b></span>
+      <a href="#" onclick="window._reopenStampSubActChooser(); return false;" style="color:#1d4ed8; font-weight:bold;">เปลี่ยน</a>
+    </div>
+
     <div style="background:#f1f5f9; border:1px dashed #cbd5e1; padding:24px 20px; border-radius:8px; margin-bottom:16px; display:flex; justify-content:center; background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 12px 12px;">
       <div class="rubber-stamp-container" style="position:relative; background:white; padding:10px 12px; border:2px solid #001f60; border-radius:3px; box-shadow:0 3px 10px rgba(0,0,0,0.06); filter: url(#rubberStampEffect); transform: rotate(-0.5deg); width:365px;">
         <div style="position:absolute; top:-20px; left:0; font-size:11px; font-weight:bold; color:#001f60; font-family:'Sarabun', sans-serif;">${defaultItemTag}</div>
         <div class="stamp-line"><b>โดยเบิกจ่ายจากเงินงบประมาณรายจ่ายประจำปีงบประมาณ พ.ศ.๒๕</b><span id="prevYear" style="color:#001f60;">${defaultYear}</span></div>
         <div class="stamp-line"><b>แผนงาน : </b><span id="prevPlan" style="color:#001f60;">${defaultPlan}</span></div>
         <div class="stamp-line"><b>${stampOutputPrefix(getStampOutputLabel(targetPlan))}</b><span id="prevOutput" style="color:#001f60;">${defaultOutput}</span></div>
-        <div class="stamp-line stamp-flex" style="display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:10px;">
-          <span><b>กิจกรรมหลัก : </b><span id="prevAct" style="color:#001f60;">${defaultAct}</span></span>
-          <span><b>กิจกรรมย่อย : </b><span id="prevSubAct" style="color:#001f60;">${defaultSubAct}</span></span>
-        </div>
+        ${buildStampActLineHtml(defaultAct, defaultSubAct, 'prevAct', 'prevSubAct')}
         <div class="stamp-line"><b>${defaultExpenseCat}</b></div>
         <div class="stamp-line">
           <b>ภายในวงเงินงบประมาณ เป็นจำนวนเงิน </b>
@@ -5642,7 +5787,7 @@ function openPrintPlanModal(id = null) {
         output: document.getElementById('prevOutput').textContent || defaultOutput,
         outputLabel: getStampOutputLabel(targetPlan),
         act: document.getElementById('prevAct').textContent || defaultAct,
-        subAct: document.getElementById('prevSubAct').textContent || defaultSubAct,
+        subAct: defaultSubAct,
         expenseCat: defaultExpenseCat,
         amtNum: document.getElementById('prevAmtNum').textContent || "........................................",
         amtBaht: document.getElementById('prevAmtBaht').textContent || ""
@@ -5901,6 +6046,8 @@ function triggerPrintWithStamp(data) {
           justify-content: space-between;
           align-items: center;
         }
+        .stamp-flex { white-space: normal; }
+        .stamp-flex > span { max-width: 100%; overflow-wrap: break-word; }
         .stamp-center {
           text-align: center;
           margin-top: 4px;
@@ -5922,7 +6069,7 @@ function triggerPrintWithStamp(data) {
         <div class="stamp-line"><b>${stampOutputPrefix(data.outputLabel === undefined ? 'ผลผลิต' : data.outputLabel)}</b><span>${data.output}</span></div>
         <div class="stamp-line stamp-flex">
           <span><b>กิจกรรมหลัก : </b><span>${data.act}</span></span>
-          <span><b>กิจกรรมย่อย : </b><span>${data.subAct}</span></span>
+          ${data.subAct ? `<span><b>กิจกรรมย่อย : </b><span>${data.subAct}</span></span>` : ''}
         </div>
         <div class="stamp-line"><b>${data.expenseCat || 'งบดำเนินงาน หมวดค่าตอบแทน ใช้สอยและวัสดุ'}</b></div>
         <div class="stamp-line">

@@ -13,6 +13,7 @@ const stampOnlineState = {
   stampPositions: {},
   fileName: 'document.pdf',
   selectedItem: null,
+  subActMode: null, // null = ใช้ค่าที่จำไว้ประจำแผน หรือค่าที่ระบบแนะนำ
   cachedFontBytes: null
 };
 
@@ -87,6 +88,7 @@ function selectStampOnlineItem(id) {
   var item = cache.entries.find(function(x) { return x.id == id; });
   if (!item) return;
   stampOnlineState.selectedItem = item;
+  stampOnlineState.subActMode = null;
 
   // Auto-set plan selector if item has a plan
   if (item.plan) {
@@ -177,17 +179,90 @@ function getStampOnlineData() {
     output: stampConfig.output || '',
     outputLabel: (typeof getStampOutputLabel === 'function') ? getStampOutputLabel(planKey) : '\u0e1c\u0e25\u0e1c\u0e25\u0e34\u0e15',
     act: stampConfig.act || '',
+    planKey: planKey,
+    planSubAct: stampConfig.subAct || '',
+    subActMode: getStampOnlineSubActMode(planKey),
     subAct: (function () {
       var configured = stampConfig.subAct || '';
-      if (!item || typeof resolveSubAct !== 'function') return configured;
-      var codes = item.allCatCodes || [item.catCode || item.category || item.code || ''];
-      return resolveSubAct(codes, configured);
+      var mode = getStampOnlineSubActMode(planKey);
+      if (typeof getSubActForMode === 'function') return getSubActForMode(mode, configured);
+      return configured;
     })(),
     expenseCat: stampConfig.expenseCat || '',
     itemTag: itemTag,
     amtNum: amtNum,
     amtBaht: amtBaht
   };
+}
+
+// ── กิจกรรมย่อย: ตามแผน / ด้านการพัสดุ / ไม่มี ──
+function getStampOnlineItemCatCodes() {
+  var item = stampOnlineState.selectedItem;
+  if (!item) return [];
+  return item.allCatCodes || [item.catCode || item.category || item.code || ''];
+}
+function getStampOnlineSubActMode(planKey) {
+  if (stampOnlineState.subActMode) return stampOnlineState.subActMode;
+  if (typeof getInitialSubActMode === 'function') return getInitialSubActMode(planKey, getStampOnlineItemCatCodes());
+  return 'plan';
+}
+function setStampOnlineSubActMode(mode) {
+  stampOnlineState.subActMode = mode;
+  updateStampOnlinePreview();
+}
+function renderStampOnlineSubActOptions(data) {
+  var box = document.getElementById('stampSubActOptions');
+  if (!box) return;
+  var esc = (typeof escStampHtml === 'function') ? escStampHtml : function (x) { return String(x || ''); };
+  var suggested = (typeof suggestSubActMode === 'function') ? suggestSubActMode(getStampOnlineItemCatCodes()) : 'plan';
+  var supplyText = (typeof SUB_ACT_CAT_C !== 'undefined') ? SUB_ACT_CAT_C : '\u0e14\u0e49\u0e32\u0e19\u0e01\u0e32\u0e23\u0e1e\u0e31\u0e2a\u0e14\u0e38';
+  var opts = [
+    ['plan', '\u0e15\u0e32\u0e21\u0e41\u0e1c\u0e19', data.planSubAct || '(\u0e22\u0e31\u0e07\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49\u0e15\u0e31\u0e49\u0e07\u0e04\u0e48\u0e32\u0e43\u0e19\u0e41\u0e1c\u0e19\u0e19\u0e35\u0e49)'],
+    ['supply', '\u0e14\u0e49\u0e32\u0e19\u0e01\u0e32\u0e23\u0e1e\u0e31\u0e2a\u0e14\u0e38', supplyText],
+    ['none', '\u0e44\u0e21\u0e48\u0e21\u0e35\u0e01\u0e34\u0e08\u0e01\u0e23\u0e23\u0e21\u0e22\u0e48\u0e2d\u0e22', (typeof SUB_ACT_BLANK !== 'undefined' ? SUB_ACT_BLANK : '..............................')]
+  ];
+  var html = '';
+  opts.forEach(function (o, i) {
+    var on = data.subActMode === o[0];
+    html += '<div onclick="setStampOnlineSubActMode(\'' + o[0] + '\')" style="display:flex; gap:10px; align-items:flex-start; cursor:pointer; padding:8px 10px; border-radius:8px; border:' + (on ? '2px solid #2563eb' : '1px solid #cbd5e1') + '; background:' + (on ? '#eff6ff' : '#fff') + ';">' +
+      '<div style="width:14px; height:14px; border-radius:50%; box-sizing:border-box; margin-top:2px; flex-shrink:0; border:' + (on ? '4px solid #2563eb' : '1.5px solid #94a3b8') + ';"></div>' +
+      '<div style="min-width:0; font-size:12px;">' +
+      '<div style="font-weight:700; color:#1e293b;">' + (i + 1) + '. ' + o[1] +
+      (o[0] === suggested ? ' <span style="font-size:10px; font-weight:600; padding:0 6px; border-radius:6px; background:#dcfce7; color:#166534;">\u0e23\u0e30\u0e1a\u0e1a\u0e41\u0e19\u0e30\u0e19\u0e33</span>' : '') + '</div>' +
+      '<div style="color:#64748b; font-size:11px; overflow-wrap:break-word;">' + esc(o[2]) + '</div>' +
+      '</div></div>';
+  });
+  box.innerHTML = html;
+}
+
+// ── PDF: ตัดบรรทัดให้อยู่ในกรอบ (ภาษาไทยตัดตามคำ) ──
+function wrapStampPdfLine(text, font, size, firstMaxW, restMaxW) {
+  if (font.widthOfTextAtSize(text, size) <= firstMaxW) return [text];
+  var tokens;
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    tokens = Array.from(new Intl.Segmenter('th', { granularity: 'word' }).segment(text), function (x) { return x.segment; });
+  } else {
+    tokens = text.match(/[^\u0E31\u0E34-\u0E3A\u0E47-\u0E4E][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*/g) || [text];
+  }
+  var out = [], cur = '';
+  var limit = function () { return out.length === 0 ? firstMaxW : restMaxW; };
+  tokens.forEach(function (tk) {
+    var next = cur + tk;
+    if (cur && font.widthOfTextAtSize(next, size) > limit()) {
+      out.push(cur.replace(/\s+$/, ''));
+      cur = tk.replace(/^\s+/, '');
+    } else {
+      cur = next;
+    }
+    while (cur.length > 1 && font.widthOfTextAtSize(cur, size) > limit()) {
+      var cut = cur.length - 1;
+      while (cut > 1 && font.widthOfTextAtSize(cur.slice(0, cut), size) > limit()) cut--;
+      out.push(cur.slice(0, cut));
+      cur = cur.slice(cut);
+    }
+  });
+  if (cur) out.push(cur);
+  return out;
 }
 
 // ── Build stamp HTML for preview ──
@@ -197,9 +272,9 @@ function buildStampHtml(data, fontSize) {
     '<div style="margin-bottom:1px;"><b>\u0e42\u0e14\u0e22\u0e40\u0e1a\u0e34\u0e01\u0e08\u0e48\u0e32\u0e22\u0e08\u0e32\u0e01\u0e40\u0e07\u0e34\u0e19\u0e07\u0e1a\u0e1b\u0e23\u0e30\u0e21\u0e32\u0e13\u0e23\u0e32\u0e22\u0e08\u0e48\u0e32\u0e22\u0e1b\u0e23\u0e30\u0e08\u0e33\u0e1b\u0e35\u0e07\u0e1a\u0e1b\u0e23\u0e30\u0e21\u0e32\u0e13 \u0e1e.\u0e28.\u0e52\u0e55</b>' + data.year + '</div>' +
     '<div style="margin-bottom:1px;"><b>\u0e41\u0e1c\u0e19\u0e07\u0e32\u0e19 : </b>' + data.plan + '</div>' +
     '<div style="margin-bottom:1px;"><b>' + (data.outputLabel ? data.outputLabel + ' : ' : '') + '</b>' + data.output + '</div>' +
-    '<div style="display:flex; flex-wrap:wrap; column-gap:8px; justify-content:space-between; margin-bottom:1px;">' +
-    '<span><b>\u0e01\u0e34\u0e08\u0e01\u0e23\u0e23\u0e21\u0e2b\u0e25\u0e31\u0e01 : </b>' + data.act + '</span>' +
-    '<span><b>\u0e01\u0e34\u0e08\u0e01\u0e23\u0e23\u0e21\u0e22\u0e48\u0e2d\u0e22 : </b>' + data.subAct + '</span>' +
+    '<div style="display:flex; flex-wrap:wrap; column-gap:8px; justify-content:space-between; margin-bottom:1px; white-space:normal;">' +
+    '<span style="max-width:100%; overflow-wrap:break-word;"><b>\u0e01\u0e34\u0e08\u0e01\u0e23\u0e23\u0e21\u0e2b\u0e25\u0e31\u0e01 : </b>' + data.act + '</span>' +
+    (data.subAct ? '<span style="max-width:100%; overflow-wrap:break-word;"><b>\u0e01\u0e34\u0e08\u0e01\u0e23\u0e23\u0e21\u0e22\u0e48\u0e2d\u0e22 : </b>' + data.subAct + '</span>' : '') +
     '</div>' +
     '<div style="margin-bottom:1px;"><b>' + data.expenseCat + '</b></div>' +
     '<div style="margin-bottom:1px;"><b>\u0e20\u0e32\u0e22\u0e43\u0e19\u0e27\u0e07\u0e40\u0e07\u0e34\u0e19\u0e07\u0e1a\u0e1b\u0e23\u0e30\u0e21\u0e32\u0e13 \u0e40\u0e1b\u0e47\u0e19\u0e08\u0e33\u0e19\u0e27\u0e19\u0e40\u0e07\u0e34\u0e19 </b><span style="border-bottom:1px dotted #001f60; padding:0 3px;">' + data.amtNum + '</span> <b>\u0e1a\u0e32\u0e17</b></div>' +
@@ -209,6 +284,7 @@ function buildStampHtml(data, fontSize) {
 
 function updateStampOnlinePreview() {
   var data = getStampOnlineData();
+  renderStampOnlineSubActOptions(data);
   var fontSizeEl = document.getElementById('stampOnlineFontSize');
   var fontSize = fontSizeEl ? parseInt(fontSizeEl.value) : 10;
   var label = document.getElementById('stampFontSizeLabel');
@@ -379,6 +455,7 @@ function removeStampPdf() {
 function resetStampOnline() {
   removeStampPdf();
   stampOnlineState.selectedItem = null;
+  stampOnlineState.subActMode = null;
   var si = document.getElementById('stampItemSearch');
   if (si) si.value = '';
   var infoEl = document.getElementById('stampSelectedItemInfo');
@@ -484,11 +561,23 @@ async function saveStampedPdf() {
       var oneLine = actText + '    ' + subActText;
       var innerW = rectW - 2 * (5 * (pdfFontSize / 8.5));
       var actIdx = lines.indexOf('__ACT_LINE__');
-      if (font.widthOfTextAtSize(oneLine, pdfFontSize) <= innerW) {
+      if (!data.subAct) {
+        lines.splice(actIdx, 1, actText);
+      } else if (font.widthOfTextAtSize(oneLine, pdfFontSize) <= innerW) {
         lines.splice(actIdx, 1, oneLine);
       } else {
         lines.splice(actIdx, 1, actText, subActText);
       }
+
+      // ห้ามล้นกรอบ: บรรทัดที่ยาวเกินให้ตัดขึ้นบรรทัดใหม่ (บรรทัดต่อเยื้องตามหัวข้อ "xxx : ")
+      var drawLines = [];
+      lines.forEach(function (ln) {
+        var ci = ln.indexOf(' : ');
+        var hang = (ci > 0 && ci < 25) ? font.widthOfTextAtSize(ln.slice(0, ci + 3), pdfFontSize) : 0;
+        if (hang > innerW * 0.5) hang = 0;
+        var parts = wrapStampPdfLine(ln, font, pdfFontSize, innerW, innerW - hang);
+        parts.forEach(function (p, k) { drawLines.push({ t: p, dx: k === 0 ? 0 : hang }); });
+      });
       
       // 1. Draw item tag outside (above) the border
       var topTextY = pdfY;
@@ -496,17 +585,17 @@ async function saveStampedPdf() {
 
       // 2. Draw border
       var boxY = topTextY - (lineH * 0.3); // Start border slightly below the tag
-      var rectH = lines.length * lineH + (8 * (pdfFontSize / 8.5));
+      var rectH = drawLines.length * lineH + (8 * (pdfFontSize / 8.5));
       page.drawRectangle({
         x: pdfX, y: boxY - rectH, width: rectW, height: rectH,
         borderColor: stampColor, borderWidth: 1.2, opacity: 0
       });
 
       // 3. Draw text lines inside the border
-      for (var li = 0; li < lines.length; li++) {
-        var drawX = pdfX + (5 * (pdfFontSize / 8.5));
+      for (var li = 0; li < drawLines.length; li++) {
+        var drawX = pdfX + (5 * (pdfFontSize / 8.5)) + drawLines[li].dx;
         var drawY = boxY - ((li + 1) * lineH);
-        page.drawText(lines[li], { x: drawX, y: drawY, size: pdfFontSize, font: font, color: stampColor });
+        page.drawText(drawLines[li].t, { x: drawX, y: drawY, size: pdfFontSize, font: font, color: stampColor });
       }
     }
 
