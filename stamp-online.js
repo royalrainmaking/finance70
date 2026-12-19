@@ -203,7 +203,8 @@ function getStampOnlineItemCatCodes() {
 }
 function getStampOnlineSubActMode(planKey) {
   if (stampOnlineState.subActMode) return stampOnlineState.subActMode;
-  if (typeof getInitialSubActMode === 'function') return getInitialSubActMode(planKey, getStampOnlineItemCatCodes());
+  var item = stampOnlineState.selectedItem;
+  if (typeof getInitialSubActMode === 'function') return getInitialSubActMode(planKey, getStampOnlineItemCatCodes(), (typeof getStoredSubActMode === 'function') ? getStoredSubActMode(item) : '');
   return 'plan';
 }
 function setStampOnlineSubActMode(mode) {
@@ -214,7 +215,10 @@ function renderStampOnlineSubActOptions(data) {
   var box = document.getElementById('stampSubActOptions');
   if (!box) return;
   var esc = (typeof escStampHtml === 'function') ? escStampHtml : function (x) { return String(x || ''); };
-  var suggested = (typeof suggestSubActMode === 'function') ? suggestSubActMode(getStampOnlineItemCatCodes()) : 'plan';
+  var item = stampOnlineState.selectedItem;
+  var stored = (item && typeof getStoredSubActMode === 'function') ? getStoredSubActMode(item) : null;
+  var suggested = stored || ((typeof suggestSubActMode === 'function') ? suggestSubActMode(getStampOnlineItemCatCodes()) : 'plan');
+  var tagText = stored ? '\u0e15\u0e32\u0e21\u0e17\u0e35\u0e48\u0e2d\u0e19\u0e38\u0e21\u0e31\u0e15\u0e34\u0e44\u0e27\u0e49' : '\u0e23\u0e30\u0e1a\u0e1a\u0e41\u0e19\u0e30\u0e19\u0e33';
   var supplyText = (typeof SUB_ACT_CAT_C !== 'undefined') ? SUB_ACT_CAT_C : '\u0e14\u0e49\u0e32\u0e19\u0e01\u0e32\u0e23\u0e1e\u0e31\u0e2a\u0e14\u0e38';
   var opts = [
     ['plan', '\u0e15\u0e32\u0e21\u0e41\u0e1c\u0e19', data.planSubAct || '(\u0e22\u0e31\u0e07\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49\u0e15\u0e31\u0e49\u0e07\u0e04\u0e48\u0e32\u0e43\u0e19\u0e41\u0e1c\u0e19\u0e19\u0e35\u0e49)'],
@@ -228,7 +232,7 @@ function renderStampOnlineSubActOptions(data) {
       '<div style="width:14px; height:14px; border-radius:50%; box-sizing:border-box; margin-top:2px; flex-shrink:0; border:' + (on ? '4px solid #2563eb' : '1.5px solid #94a3b8') + ';"></div>' +
       '<div style="min-width:0; font-size:12px;">' +
       '<div style="font-weight:700; color:#1e293b;">' + (i + 1) + '. ' + o[1] +
-      (o[0] === suggested ? ' <span style="font-size:10px; font-weight:600; padding:0 6px; border-radius:6px; background:#dcfce7; color:#166534;">\u0e23\u0e30\u0e1a\u0e1a\u0e41\u0e19\u0e30\u0e19\u0e33</span>' : '') + '</div>' +
+      (o[0] === suggested ? ' <span style="font-size:10px; font-weight:600; padding:0 6px; border-radius:6px; background:#dcfce7; color:#166534;">' + tagText + '</span>' : '') + '</div>' +
       '<div style="color:#64748b; font-size:11px; overflow-wrap:break-word;">' + esc(o[2]) + '</div>' +
       '</div></div>';
   });

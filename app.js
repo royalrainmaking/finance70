@@ -2586,11 +2586,11 @@ function doAction(act) {
       cancelButtonText: 'ยกเลิก'
     }).then(async (result) => {
       if (result.isConfirmed) {
-        const res = await call('submitUpdate', { id: selectedId, plan: '' });
+        const res = await call('submitUpdate', { id: selectedId, plan: '', subActMode: '' });
         if (res && res.success) {
           if (cache && cache.entries) {
             const targetItem = cache.entries.find(x => x.id == selectedId);
-            if (targetItem) targetItem.plan = '';
+            if (targetItem) { targetItem.plan = ''; targetItem.subActMode = ''; }
           }
           showModal('สำเร็จ', `ย้ายรายการ #${selectedId} กลับมารออนุมัติแผนเรียบร้อยแล้ว`);
           await init();
@@ -2691,6 +2691,7 @@ function doAction(act) {
             ${catOptions}
           </select>
         </div>
+        ${buildAssignSubActPickerHtml()}
         <div id="swal-budget-check"></div>
       `,
       showCancelButton: true,
@@ -2706,16 +2707,19 @@ function doAction(act) {
         document.getElementById('swal-plan-select').addEventListener('change', refresh);
         document.getElementById('swal-cat-select').addEventListener('change', refresh);
         refresh();
+        window._assignSubActState = initAssignSubActPicker(items);
       },
       preConfirm: () => {
         const plan = document.getElementById('swal-plan-select').value;
         const catCode = document.getElementById('swal-cat-select').value;
         if (budgetCheckBlocks(plan, items, catCode)) return false;
-        return { plan, catCode };
+        const st = window._assignSubActState;
+        const subActMode = plan && st && st.mode ? SUB_ACT_MODE_SHEET[st.mode] : '';
+        return { plan, catCode, subActMode };
       }
     }).then(async (result) => {
       if (result.isConfirmed) {
-        const { plan, catCode } = result.value;
+        const { plan, catCode, subActMode } = result.value;
         let successCount = 0;
         
         Swal.fire({
@@ -2725,7 +2729,7 @@ function doAction(act) {
         });
 
         for (const id of selectedIds) {
-           let updateData = { id: id, plan: plan };
+           let updateData = { id: id, plan: plan, subActMode: subActMode };
            if (catCode !== "") updateData.catCode = catCode;
            const r = await call('submitUpdate', updateData);
            if (r?.success) {
@@ -2734,6 +2738,7 @@ function doAction(act) {
                const item = cache.entries.find(x => x.id == id);
                if (item) {
                  item.plan = plan;
+                 item.subActMode = subActMode;
                  if (catCode !== "") item.catCode = catCode;
                }
              }
@@ -5325,20 +5330,73 @@ function getSubActForMode(mode, planSubAct) {
 function suggestSubActMode(catCodes) {
   return resolveSubAct(catCodes || [], null) === SUB_ACT_CAT_C ? 'supply' : 'plan';
 }
-function getRememberedSubActMode(planKey) {
-  try {
-    const m = localStorage.getItem('stamp_subact_mode_' + (planKey || ''));
-    return SUB_ACT_MODES.includes(m) ? m : null;
-  } catch (e) { return null; }
+// ค่าที่เก็บในชีต (คอลัมน์ U) เป็นคำภาษาไทย
+const SUB_ACT_MODE_SHEET = { plan: 'ตามแผน', supply: 'ด้านการพัสดุ', none: 'ไม่มี' };
+function parseSubActMode(v) {
+  const t = String(v == null ? '' : v).trim();
+  if (SUB_ACT_MODES.includes(t)) return t;
+  if (t === 'ตามแผน') return 'plan';
+  if (t === 'ด้านการพัสดุ' || t === 'พัสดุ') return 'supply';
+  if (t === 'ไม่มี' || t === 'ไม่มีกิจกรรมย่อย') return 'none';
+  return null;
 }
-function setRememberedSubActMode(planKey, mode) {
-  try {
-    if (mode) localStorage.setItem('stamp_subact_mode_' + (planKey || ''), mode);
-    else localStorage.removeItem('stamp_subact_mode_' + (planKey || ''));
-  } catch (e) { }
+// ค่ากิจกรรมย่อยของรายการ: ค่าในชีต (คอลัมน์ U)
+// รายการเดิมที่จัดเข้าแผนแล้วแต่คอลัมน์ U ว่าง (อนุมัติก่อนมีระบบนี้) = "ไม่มีกิจกรรมย่อย"
+function getStoredSubActMode(item) {
+  if (!item) return null;
+  return parseSubActMode(item.subActMode) || (String(item.plan || '').trim() ? 'none' : null);
 }
-function getInitialSubActMode(planKey, catCodes) {
-  return getRememberedSubActMode(planKey) || suggestSubActMode(catCodes);
+// ค่าเริ่มต้น: ค่าที่บันทึกตอนอนุมัติแผน > ค่าที่ระบบแนะนำตามหมวด
+function getInitialSubActMode(planKey, catCodes, storedMode) {
+  return parseSubActMode(storedMode) || suggestSubActMode(catCodes);
+}
+
+// ── ข้อ 3 ในหน้าอนุมัติจัดเข้าแผน: เลือกกิจกรรมย่อย ──
+function buildAssignSubActPickerHtml() {
+  return `<div id="swal-subact-wrap" style="text-align:left; margin-top:12px; border-top:1px solid #e2e8f0; padding-top:12px;">
+      <label style="display:block; font-size:12px; font-weight:700; margin-bottom:6px; color:#1e293b;">3. กิจกรรมย่อยบนตรายาง:</label>
+      <div id="swal-subact-opts" style="display:flex; flex-direction:column; gap:6px;"></div>
+      <div id="swal-subact-hint" style="font-size:11px; color:#64748b; margin-top:6px;"></div>
+    </div>`;
+}
+function initAssignSubActPicker(items) {
+  const st = { mode: null, touched: false };
+  const planSel = document.getElementById('swal-plan-select');
+  const catSel = document.getElementById('swal-cat-select');
+  const paint = () => {
+    const plan = planSel ? planSel.value : '';
+    const cat = catSel ? catSel.value : '';
+    const wrap = document.getElementById('swal-subact-wrap');
+    if (wrap) wrap.style.display = plan ? '' : 'none';
+    const codes = cat ? [cat] : items.map(it => it.catCode || it.category || it.code || '');
+    const sug = suggestSubActMode(codes);
+    if (!st.touched) st.mode = sug;
+    const planSubAct = plan ? (getStampSettingsForPlan(plan).subAct || '') : '';
+    const rows = [
+      ['plan', 'ตามแผน', planSubAct ? 'กิจกรรมย่อย : ' + escStampHtml(planSubAct) : '<span style="color:#b45309;">ยังไม่ได้ตั้งข้อความกิจกรรมย่อยในแผนนี้</span>'],
+      ['supply', 'ด้านการพัสดุ', 'กิจกรรมย่อย : ' + SUB_ACT_CAT_C],
+      ['none', 'ไม่มีกิจกรรมย่อย', 'กิจกรรมย่อย : ' + SUB_ACT_BLANK]
+    ];
+    const box = document.getElementById('swal-subact-opts');
+    if (!box) return;
+    box.innerHTML = rows.map(r => {
+      const on = r[0] === st.mode;
+      return `<div class="assign-subact-opt" data-mode="${r[0]}" style="display:flex; gap:10px; align-items:flex-start; cursor:pointer; padding:${on ? '8px 10px' : '9px 11px'}; border-radius:8px; border:${on ? '2px solid #2563eb' : '1px solid #cbd5e1'}; background:${on ? '#eff6ff' : '#fff'};">
+          <div style="width:14px; height:14px; border-radius:50%; box-sizing:border-box; margin-top:2px; flex-shrink:0; border:${on ? '4px solid #2563eb' : '1.5px solid #94a3b8'};"></div>
+          <div style="min-width:0; font-size:12px;">
+            <div style="font-weight:700; color:#1e293b;">${r[1]}${r[0] === sug ? ' <span style="font-size:10px; font-weight:600; padding:0 6px; border-radius:6px; background:#dcfce7; color:#166534;">ระบบแนะนำ</span>' : ''}</div>
+            <div style="display:inline-block; margin-top:4px; font-size:11px; padding:2px 8px; border-radius:6px; background:#f1f5f9; color:#001f60; overflow-wrap:break-word; max-width:100%;">${r[2]}</div>
+          </div>
+        </div>`;
+    }).join('');
+    box.querySelectorAll('.assign-subact-opt').forEach(el => el.addEventListener('click', () => { st.mode = el.dataset.mode; st.touched = true; paint(); }));
+    const hint = document.getElementById('swal-subact-hint');
+    if (hint) hint.textContent = st.touched ? 'เลือกเองแล้ว เปลี่ยนหมวดจะไม่เปลี่ยนตัวเลือกนี้' : 'ระบบเลือกให้ตามหมวดงบ กดเลือกเองได้';
+  };
+  if (planSel) planSel.addEventListener('change', paint);
+  if (catSel) catSel.addEventListener('change', paint);
+  paint();
+  return st;
 }
 function escStampHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -5368,8 +5426,7 @@ function chooseStampSubActMode(opts) {
   const planKey = opts.planKey || '';
   const planSubAct = opts.planSubAct || '';
   const suggested = suggestSubActMode(opts.catCodes || []);
-  const remembered = getRememberedSubActMode(planKey);
-  let mode = SUB_ACT_MODES.includes(opts.initialMode) ? opts.initialMode : (remembered || suggested);
+  let mode = SUB_ACT_MODES.includes(opts.initialMode) ? opts.initialMode : suggested;
   const d = opts.preview || {};
 
   const tag = (m) => m === suggested ? '<span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:6px; background:#dcfce7; color:#166534; margin-left:6px;">ระบบแนะนำ</span>' : '';
@@ -5385,6 +5442,7 @@ function chooseStampSubActMode(opts) {
     </div>`;
 
   const html = `
+    ${opts.notice ? `<div style="font-size:12px; text-align:left; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fde68a; color:#92400e;">${opts.notice}</div>` : ''}
     <div style="font-size:12px; color:#64748b; text-align:left; margin-bottom:12px;">รายการ ${escStampHtml(d.itemTag || '-')} · ${escStampHtml(planKey || '-')}</div>
     <div style="display:flex; flex-direction:column; gap:8px;">
       ${opt('plan', '1. กิจกรรมย่อยตามแผน', 'ใช้ข้อความที่ตั้งไว้ในตั้งค่าตรายางประจำแผน',
@@ -5394,9 +5452,7 @@ function chooseStampSubActMode(opts) {
     </div>
     <div style="font-size:12px; color:#64748b; text-align:left; margin:16px 0 6px;">ตัวอย่างตรายาง</div>
     <div id="subActChooserPreview" style="background:#f1f5f9; border:1px dashed #cbd5e1; border-radius:8px; padding:24px 12px 14px; display:flex; justify-content:center; overflow:hidden;"></div>
-    <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:#475569; margin-top:12px; cursor:pointer; text-align:left;">
-      <input type="checkbox" id="subActRemember" ${remembered ? 'checked' : ''}> จำตัวเลือกนี้ไว้เป็นค่าเริ่มต้นของแผนงานนี้
-    </label>`;
+    <div style="font-size:11px; color:#64748b; text-align:left; margin-top:10px;">ใช้กับการพิมพ์ครั้งนี้เท่านั้น ค่าที่บันทึกในชีตแก้ได้ที่ขั้นอนุมัติจัดเข้าแผน</div>`;
 
   const paint = () => {
     document.querySelectorAll('.subact-opt').forEach(el => {
@@ -5423,12 +5479,7 @@ function chooseStampSubActMode(opts) {
       document.querySelectorAll('.subact-opt').forEach(el => el.addEventListener('click', () => { mode = el.dataset.mode; paint(); }));
       paint();
     },
-    preConfirm: () => {
-      const rem = document.getElementById('subActRemember');
-      if (rem && rem.checked) setRememberedSubActMode(planKey, mode);
-      else if (remembered) setRememberedSubActMode(planKey, null);
-      return mode;
-    }
+    preConfirm: () => mode
   }).then(r => (r.isConfirmed ? r.value : null));
 }
 // ตรายาง: แผนงานยุทธศาสตร์มีหัวข้อ "ผลผลิต :" ส่วนแผนอื่นๆ แสดงชื่อโครงการเฉยๆ ไม่มีหัวข้อ
@@ -5689,13 +5740,31 @@ function openPrintPlanModal(id = null, opts = {}) {
     ? cache.entries.filter(x => selectedIds.includes(String(x.id))).map(it => it.catCode || it.category || it.code || '')
     : [];
 
-  // ขั้นที่ 1: popup เลือกกิจกรรมย่อย (ตามแผน / ด้านการพัสดุ / ไม่มี) ก่อนเข้าหน้าพิมพ์
+  // ขั้นที่ 1: ใช้กิจกรรมย่อยที่บันทึกไว้ตอนอนุมัติแผน (ชีตคอลัมน์ U)
+  // ถ้ายังไม่ได้บันทึก หรือหลายรายการตั้งไว้ไม่เหมือนกัน → เปิด popup ให้เลือก
+  if (!opts.subActMode && !opts.initialMode && selectedIds.length > 0 && cache && cache.entries) {
+    const selItemsForSub = cache.entries.filter(x => selectedIds.includes(String(x.id)));
+    const stored = selItemsForSub.map(it => getStoredSubActMode(it));
+    const uniq = [...new Set(stored.filter(Boolean))];
+    if (selItemsForSub.length > 0 && uniq.length === 1 && stored.every(Boolean)) {
+      return openPrintPlanModal(id, { ids: selectedIds, subActMode: uniq[0], fromSheet: true });
+    }
+    const label = (m) => ({ plan: 'ตามแผน', supply: 'ด้านการพัสดุ', none: 'ไม่มี' }[m] || 'ยังไม่ระบุ');
+    if (uniq.length > 1) {
+      opts.notice = '<b>รายการที่เลือกตั้งกิจกรรมย่อยไว้ไม่เหมือนกัน</b> กรุณาเลือกค่าที่จะใช้บนตรายางนี้<br>' +
+        selItemsForSub.map((it, i) => '#' + escStampHtml(it.id) + ' ' + label(stored[i])).join(' · ');
+    } else {
+      opts.notice = (selItemsForSub.length > 1 ? 'บางรายการ' : 'รายการนี้') + 'ยังไม่ได้ระบุกิจกรรมย่อยตอนอนุมัติจัดเข้าแผน กรุณาเลือก';
+    }
+    opts.initialMode = uniq[0];
+  }
   if (!opts.subActMode) {
     chooseStampSubActMode({
       planKey: targetPlan,
       planSubAct: stampConfig.subAct,
       catCodes: subActCatCodes,
       initialMode: opts.initialMode,
+      notice: opts.notice,
       preview: {
         itemTag: defaultItemTag, year: defaultYear, plan: defaultPlan,
         outputLabel: getStampOutputLabel(targetPlan), output: defaultOutput, act: defaultAct,
@@ -5706,7 +5775,8 @@ function openPrintPlanModal(id = null, opts = {}) {
   }
   const subActMode = opts.subActMode;
   const defaultSubAct = getSubActForMode(subActMode, stampConfig.subAct);
-  const subActModeLabel = { plan: 'ตามแผน', supply: 'ด้านการพัสดุ', none: 'ไม่มีกิจกรรมย่อย' }[subActMode] || '';
+  const subActModeLabel = ({ plan: 'ตามแผน', supply: 'ด้านการพัสดุ', none: 'ไม่มีกิจกรรมย่อย' }[subActMode] || '') +
+    (opts.fromSheet ? ' (ตามที่บันทึกตอนอนุมัติแผน)' : ' (เลือกเฉพาะการพิมพ์ครั้งนี้)');
   window._reopenStampSubActChooser = () => {
     Swal.close();
     setTimeout(() => openPrintPlanModal(id, { ids: selectedIds, initialMode: subActMode }), 200);

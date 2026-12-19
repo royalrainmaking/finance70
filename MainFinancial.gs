@@ -183,7 +183,8 @@ function budget_getInitialData() {
       month: month,
       reserveNumber: reserveNumber,
       docTracking: docTracking,
-      stampStatus: row[19] || ""
+      stampStatus: row[19] || "",
+      subActMode: row[20] || ""
     };
   }).reverse();
   const plans = budget_getPlans();
@@ -334,6 +335,10 @@ function budget_submitUpdate(data) {
   if (data.amountDeduct !== undefined) sheet.getRange(target, 16).setValue(data.amountDeduct === "" ? "" : parseFloat(data.amountDeduct));
   if (data.desc !== undefined) sheet.getRange(target, 17).setValue(data.desc || "");
   if (data.reserveNumber !== undefined) sheet.getRange(target, 18).setValue(data.reserveNumber || "");
+  if (data.subActMode !== undefined) {
+    budget_ensureSubActColumn_(sheet);
+    sheet.getRange(target, SUBACT_COL).setValue(data.subActMode || "");
+  }
   
   budget_applyFormulas(sheet, target);
   return { success: true };
@@ -813,6 +818,15 @@ function budget_saveStampSettings(data) {
 }
 
 // ==========================================
+// กิจกรรมย่อยบนตรายาง (Column U) — เลือกตอนอนุมัติจัดเข้าแผน: "ตามแผน" / "ด้านการพัสดุ" / "ไม่มี"
+const SUBACT_COL = 21;
+function budget_ensureSubActColumn_(sheet) {
+  const maxCols = sheet.getMaxColumns();
+  if (maxCols < SUBACT_COL) sheet.insertColumnsAfter(maxCols, SUBACT_COL - maxCols);
+  const head = sheet.getRange(DATA_START_ROW - 1, SUBACT_COL);
+  if (!String(head.getValue()).trim()) head.setValue('กิจกรรมย่อย');
+}
+
 // ระบบบันทึกสถานะตรายาง (Column T)
 // ==========================================
 function updateStampStatus(data) {
@@ -824,14 +838,14 @@ function updateStampStatus(data) {
     const targetCol = 20; // คอลัมน์ T คือคอลัมน์ที่ 20
     
     const lastRow = sheet.getLastRow();
-    if (lastRow < 5) return { success: false, message: 'No data' };
+    if (lastRow < DATA_START_ROW) return { success: false, message: 'No data' };
     
-    const idData = sheet.getRange(5, 1, lastRow - 4, 1).getValues();
+    const idData = sheet.getRange(DATA_START_ROW, 1, lastRow - (DATA_START_ROW - 1), 1).getValues();
     let updatedCount = 0;
     
     for (let i = 0; i < idData.length; i++) {
       if (ids.includes(idData[i][0].toString())) {
-        sheet.getRange(i + 5, targetCol).setValue(status);
+        sheet.getRange(i + DATA_START_ROW, targetCol).setValue(status);
         updatedCount++;
       }
     }
