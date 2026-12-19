@@ -5352,19 +5352,20 @@ function getInitialSubActMode(planKey, catCodes, storedMode) {
 }
 
 // ── ข้อ 3 ในหน้าอนุมัติจัดเข้าแผน: เลือกกิจกรรมย่อย ──
-function buildAssignSubActPickerHtml() {
+function buildAssignSubActPickerHtml(label) {
   return `<div id="swal-subact-wrap" style="text-align:left; margin-top:12px; border-top:1px solid #e2e8f0; padding-top:12px;">
-      <label style="display:block; font-size:12px; font-weight:700; margin-bottom:6px; color:#1e293b;">3. กิจกรรมย่อยบนตรายาง:</label>
+      <label style="display:block; font-size:12px; font-weight:700; margin-bottom:6px; color:#1e293b;">${label || '3. กิจกรรมย่อยบนตรายาง:'}</label>
       <div id="swal-subact-opts" style="display:flex; flex-direction:column; gap:6px;"></div>
       <div id="swal-subact-hint" style="font-size:11px; color:#64748b; margin-top:6px;"></div>
     </div>`;
 }
-function initAssignSubActPicker(items) {
+// opt.planKey = แผนที่กำหนดไว้แล้ว (หน้าอนุมัติด่วน), opt.catSelId = id ของช่องเลือกหมวด
+function initAssignSubActPicker(items, opt = {}) {
   const st = { mode: null, touched: false };
-  const planSel = document.getElementById('swal-plan-select');
-  const catSel = document.getElementById('swal-cat-select');
+  const planSel = opt.planKey ? null : document.getElementById('swal-plan-select');
+  const catSel = document.getElementById(opt.catSelId || 'swal-cat-select');
   const paint = () => {
-    const plan = planSel ? planSel.value : '';
+    const plan = opt.planKey || (planSel ? planSel.value : '');
     const cat = catSel ? catSel.value : '';
     const wrap = document.getElementById('swal-subact-wrap');
     if (wrap) wrap.style.display = plan ? '' : 'none';
@@ -6329,6 +6330,7 @@ async function quickAssignPlan(selectEl, id) {
           ${catOptions}
         </select>
       </div>
+      ${buildAssignSubActPickerHtml('กิจกรรมย่อยบนตรายาง:')}
       <div id="swal-budget-check"></div>
     `,
     showCancelButton: true,
@@ -6342,21 +6344,23 @@ async function quickAssignPlan(selectEl, id) {
       };
       document.getElementById('swal-cat-quick').addEventListener('change', refresh);
       refresh();
+      window._assignSubActState = initAssignSubActPicker([e], { planKey: plan, catSelId: 'swal-cat-quick' });
     },
     preConfirm: () => {
       const catCode = document.getElementById('swal-cat-quick').value;
       if (budgetCheckBlocks(plan, [e], catCode)) return false;
-      return { catCode };
+      const st = window._assignSubActState;
+      return { catCode, subActMode: st && st.mode ? SUB_ACT_MODE_SHEET[st.mode] : '' };
     }
   });
 
   if (result.isConfirmed) {
-    const { catCode } = result.value;
-    const r = await call('submitUpdate', { id: id, plan: plan, catCode: catCode });
+    const { catCode, subActMode } = result.value;
+    const r = await call('submitUpdate', { id: id, plan: plan, catCode: catCode, subActMode: subActMode });
     if (r && r.success) {
       if (cache && cache.entries) {
         const item = cache.entries.find(x => x.id == id);
-        if (item) { item.plan = plan; item.catCode = catCode; }
+        if (item) { item.plan = plan; item.catCode = catCode; item.subActMode = subActMode; }
       }
       Swal.fire({
         toast: true, position: 'top-end', icon: 'success',
