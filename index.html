@@ -28,7 +28,7 @@
   <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
   <script src="https://npmcdn.com/flatpickr/dist/l10n/th.js"></script>
   <script src="config.js?v=20261007-0918"></script>
-  <script src="stamp-online.js?v=20261219-2130"></script>
+  <script src="stamp-online.js?v=20261223-0100"></script>
   <link rel="stylesheet" href="style.css?v=20261021-0920">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <link rel="stylesheet" href="contracts.css?v=20261014-2225">
@@ -190,6 +190,10 @@
       <div class="nav-item admin-only" id="nav-gf" onclick="setView('gf', this)">
         <span class="material-symbols-outlined" style="color:#10b981;">auto_fix</span>
         <span>ระบบอัปเดต GF</span>
+      </div>
+      <div class="nav-item admin-only" id="nav-stamp-online" onclick="setView('stamp-online', this)">
+        <span class="material-symbols-outlined" style="color:#7c3aed;">picture_as_pdf</span>
+        <span>ปั๊มตรายาง Online (PDF)</span>
       </div>
 
 
@@ -802,7 +806,7 @@
             <div id="editFields" style="display:none;">
               <div class="form-grid">
                 <div class="field"><label>เลขที่หนังสือ (G)</label><input type="text" name="refNo" id="eRef"></div>
-                <div class="field"><label>วันที่ลงหนังสือ (H)</label><input type="text" name="letterDate" id="eDate">
+                <div class="field"><label>วันที่ลงหนังสือ (H)</label><input type="date" name="letterDate" id="eDate">
                 </div>
                 <div class="field"><label>ชื่อผู้เบิก/ยืม (I)</label><input type="text" name="name" id="eName"></div>
                 <div class="field"><label>ฝ่าย (J)</label><select name="dept" id="eDept">
@@ -1437,8 +1441,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261219-2130"></script>
-  <script src="contracts.js?v=20261021-1410"></script>
+  <script src="app.js?v=20261223-0100"></script>
+  <script src="contracts.js?v=20261223-0100"></script>
   <script src="foreign.js?v=20261014-2210"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="scan.js?v=20261029-1545"></script>

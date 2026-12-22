@@ -809,7 +809,7 @@ function setView(v, el) {
 function updateSelectedTotal() {
   let total = 0;
   let count = 0;
-  document.querySelectorAll('.row-checkbox:checked').forEach(cb => {
+  document.querySelectorAll('.app-view.active .row-checkbox:checked').forEach(cb => {
     total += Number(cb.dataset.amt) || 0;
     count++;
   });
@@ -822,7 +822,7 @@ function updateSelectedTotal() {
 }
 
 function toggleAllRows(checked) {
-  document.querySelectorAll('.row-checkbox').forEach(cb => {
+  document.querySelectorAll('.app-view.active .row-checkbox').forEach(cb => {
     cb.checked = checked;
   });
   updateSelectedTotal();
@@ -889,24 +889,55 @@ function getPoRemain(e) {
   if (!isPO || idStr.includes('.')) return null;
   const kids = cache.entries.filter(k => String(k.id).startsWith(idStr + '.'));
   if (!kids.length) return null;
-  return (Number(e.amount) || 0) - kids.reduce((s, k) => s + (Number(k.amountDeduct) || 0), 0);
+  // เงินกันหลัก + กันเงินเพิ่ม - ตัดยอด (หักล้างเป็นยอดติดลบ จึงเพิ่มยอดคงเหลือ)
+  return (Number(e.amount) || 0) + kids.reduce((s, k) => {
+    if (k.colF && k.colF.toString().includes('ยกเลิก')) return s;
+    const v = entryMoney(k);
+    return s + v.amt - v.deduct;
+  }, 0);
+}
+
+// ยอดเงินของรายการสำหรับคำนวณงบ — ใช้สูตรเดียวกันทั้งหน้าแผนการใช้จ่าย / Dashboard / ตรวจยอดก่อนกันเงิน
+//   หักล้างเงินยืม = ยอดติดลบในช่องตัดยอด (รายการเดิมบางแถวเก็บติดลบไว้ในช่องกันเงิน)
+//   used = ยอดที่ใช้งบ: ยังไม่มีเลขระบบตัดยอด = ยอดกัน, ตัดยอดแล้ว = ยอดจ่ายจริง (ตัดยอด PO นับที่ PO หลักแล้ว)
+function entryMoney(e) {
+  let amt = parseSafeFloat(e.amount), deduct = parseSafeFloat(e.amountDeduct);
+  const isOffset = (e.type || '').toString().includes('หักล้าง') || (amt < 0 && !deduct);
+  if (isOffset) { deduct = -Math.abs(deduct || amt); amt = 0; }
+  const isPO = (e.type || '').toString().toUpperCase().includes('PO');
+  const settled = isOffset || !!(e.colF && e.colF.toString().trim());
+  const used = settled ? (isPO ? 0 : deduct) : amt;
+  return { amt, deduct, isOffset, isPO, settled, used };
 }
 
 function omniSearch(val, view) {
-  const prv = document.getElementById('prv' + view); if (!val || !cache) { prv.style.display = 'none'; return; }
+  const prv = document.getElementById('prv' + view);
+  // ล้างรายการที่เลือกไว้เดิมก่อนเสมอ กันบันทึกลงรายการเก่า
+  document.getElementById('hiddenId' + view).value = '';
+  const btn = document.getElementById('btn' + view); if (btn) btn.disabled = true;
+  const flds = document.getElementById(view === 'E' ? 'editFields' : (view === 'RA' ? 'reserveAddFields' : ''));
+  if (flds) flds.style.display = 'none';
+  if (!val || !cache) { prv.style.display = 'none'; return; }
   const q = val.toString().trim().toLowerCase();
-  const match = cache.entries.find(e =>
-    e.id.toString().toLowerCase() === q ||
-    e.refNo.toString().toLowerCase() === q ||
-    (e.liquidateRefNo && e.liquidateRefNo.toString().toLowerCase() === q) ||
-    (e.colF && e.colF.toString().toLowerCase() === q)
-  );
-  if (match) {
-    document.getElementById('hiddenId' + view).value = match.id;
-    if (view === 'E') loadEdit(match.id);
-    else if (view === 'RA') loadReserveAdd(match.id);
-    else validateSearch(view, match);
+  const same = v => v !== undefined && v !== null && v !== '' && v.toString().trim().toLowerCase() === q;
+  // ID ตรงมาก่อนเสมอ ถ้าไม่มีค่อยหาเลขหนังสือ/เลขระบบ
+  const byId = cache.entries.find(e => same(e.id));
+  const matches = byId ? [byId] : cache.entries.filter(e => same(e.refNo) || same(e.liquidateRefNo) || same(e.colF));
+  if (matches.length === 1) pickOmniMatch(matches[0].id, view);
+  else if (matches.length > 1) {
+    prv.innerHTML = `<div class="preview-card"><div style="font-weight:800; margin-bottom:8px;">พบ ${matches.length} รายการที่ใช้เลขนี้ กรุณาเลือก</div>` +
+      matches.map(m => `<button type="button" onclick="pickOmniMatch('${m.id}', '${view}')" style="display:block; width:100%; text-align:left; padding:8px 10px; margin-bottom:6px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; cursor:pointer; font-family:inherit; font-size:12px;"><b>#${m.id}</b> ${escStampHtml(m.name)} — ${escStampHtml((m.desc || '').toString().slice(0, 80))} (${Number(m.amount || m.amountDeduct || 0).toLocaleString()} ฿)</button>`).join('') + '</div>';
+    prv.style.display = 'block';
   } else { prv.innerHTML = '<div class="preview-card error" style="text-align:center;">❌ ไม่พบข้อมูลจาก ID หรือ เลขหนังสือนี้</div>'; prv.style.display = 'block'; }
+}
+
+function pickOmniMatch(id, view) {
+  const match = cache.entries.find(e => String(e.id) === String(id));
+  if (!match) return;
+  document.getElementById('hiddenId' + view).value = match.id;
+  if (view === 'E') { document.getElementById('prvE').style.display = 'none'; loadEdit(match.id); }
+  else if (view === 'RA') loadReserveAdd(match.id);
+  else validateSearch(view, match);
 }
 
 function loadReserveAdd(id) {
@@ -1050,12 +1081,24 @@ function showSearchDetail(id) {
       ` + relatedHtml;
 }
 
+// ISO จากชีต -> yyyy-MM-dd สำหรับช่องวันที่; ปี 19xx คือ พ.ศ. 2 หลักที่ชีตอ่านผิด (1969 = 2569)
+function toDateInputValue(raw) {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return '';
+  let y = d.getFullYear();
+  if (y >= 2400) y -= 543;
+  else if (y >= 1950 && y < 2000) y += 57;
+  return `${y}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function loadEdit(id) {
   const e = cache.entries.find(x => x.id == id);
   if (!e) return;
   document.getElementById('editFields').style.display = 'block';
   document.getElementById('hiddenIdE').value = e.id;
-  document.getElementById('eRef').value = e.refNo; document.getElementById('eDate').value = e.letterDateFormatted;
+  document.getElementById('eRef').value = e.refNo; document.getElementById('eDate').value = toDateInputValue(e.letterDateRaw);
+  document.getElementById('eDate').dataset.orig = document.getElementById('eDate').value;
   document.getElementById('eName').value = e.name; document.getElementById('eDept').value = e.dept;
   document.getElementById('eLiq').value = e.liquidateRefNo || ''; document.getElementById('eF').value = e.colF || '';
   document.getElementById('eDesc').value = e.desc;
@@ -1195,7 +1238,14 @@ function contractPlanToShortName(planText, itemType) {
   const text = (itemType === 'จัดหาอากาศยาน' ? 'จัดหาอากาศยาน' : (planText || 'การปฏิบัติการฝนหลวง')).toString();
   const m = CONTRACT_PLAN_MAP.find(x => text.includes(x.match));
   if (!m || !cache || !cache.plans) return null;
-  const p = cache.plans.find(x => (x.shortName || '').toString().includes(m.tab));
+  return findPlanByTab(m.tab);
+}
+
+// หาแผนจากคำย่อ: ชื่อตรงกันพอดีมาก่อน ("ยุทธ" ต้องไม่ไปโดน "ยุทธศาสตร์ สบต.")
+function findPlanByTab(tab) {
+  if (!cache || !cache.plans) return null;
+  const name = x => (x.shortName || '').toString().trim();
+  const p = cache.plans.find(x => name(x) === tab) || cache.plans.find(x => name(x).includes(tab));
   return p ? p.shortName : null;
 }
 
@@ -1219,6 +1269,8 @@ async function loadContractsForSpending(force) {
       contractsLoadedAt = Date.now();
       const v = document.getElementById('view-spending-plan');
       if (v && v.classList.contains('active')) renderSpendingPlan();
+      const vs = document.getElementById('view-summary');
+      if (vs && vs.classList.contains('active')) renderSummaryReport();
     }
   } catch (err) {
     console.warn('[contracts] โหลดข้อมูลสัญญาไม่สำเร็จ:', err);
@@ -1241,7 +1293,7 @@ function normalizeContractDate(val) {
 
 function isExternalBudgetGroup(gName) {
   const g = (gName || '').toString();
-  return g.includes('ลงทุน') || g.includes('รายจ่ายอื่น');
+  return g.includes('ลงทุน') || g.includes('รายจ่ายอื่น') || g.includes('ครุภัณฑ์');  // ค่าครุภัณฑ์ = งบลงทุน นับจากระบบสัญญาอย่างเดียว
 }
 
 // ---- รายจ่ายอื่น (ต่างประเทศ) -> แผนยุทธ / งบรายจ่ายอื่น ----
@@ -1263,6 +1315,8 @@ async function loadForeignForSpending(force) {
       foreignLoadedAt = Date.now();
       const v = document.getElementById('view-spending-plan');
       if (v && v.classList.contains('active')) renderSpendingPlan();
+      const vs = document.getElementById('view-summary');
+      if (vs && vs.classList.contains('active')) renderSummaryReport();
     }
   } catch (err) {
     console.warn('[foreign] โหลดข้อมูลต่างประเทศไม่สำเร็จ:', err);
@@ -1275,7 +1329,7 @@ async function loadForeignForSpending(force) {
 //   กันเงินคงค้าง (ยังไม่ตัดยอด) -> เงินกัน, ตัดยอด/ตัดยอดเพิ่ม -> เบิกจ่ายลดยอด (+ GF ถ้ามีวันที่ GF)
 function buildForeignEntriesForPlan(planShortName, summary, groupMap) {
   if (!foreignCache || !foreignCache.length) return [];
-  if (!(planShortName || '').toString().includes(FOREIGN_PLAN_TAB)) return [];
+  if (findPlanByTab(FOREIGN_PLAN_TAB) !== planShortName) return [];
   const out = [];
   const groupName = 'งบรายจ่ายอื่น';
   let gKey = Object.keys(groupMap).find(g => g.includes('รายจ่ายอื่น'));
@@ -1576,15 +1630,16 @@ function renderSpendingPlan() {
       return;
     }
 
-    const amt = parseSafeFloat(e.amount);
-    const deduct = parseSafeFloat(e.amountDeduct);
+    const money = entryMoney(e);
+    const amt = money.amt;
+    const deduct = money.deduct;
 
     const colE = e.date ? e.date.toString().trim() : "";
     const colH = e.colF ? e.colF.toString().trim() : "";
     const colC = e.type ? e.type.toString().toUpperCase() : "";
     const colG = e.colE ? e.colE.toString().trim() : "";
 
-    const hasColH = colH !== "";
+    const hasColH = money.settled;  // หักล้างนับเป็นตัดยอดเสมอ แม้ไม่ได้กรอกเลขระบบ
     const hasColE = colE !== "";
     const hasColG = colG !== "";
     const isPO = colC.includes('PO');
@@ -1765,13 +1820,14 @@ function renderSpendingPlan() {
                         ${entry.colF && entry.colF.toString().trim().toUpperCase() === 'PO' ? `<br><div style="font-size:10px; font-weight:600; color:var(--text-main); margin-top:4px;">PO</div>` : ''}`;
         }
 
-        const money = parseSafeFloat(entry.amount);
-        const deduct = parseSafeFloat(entry.amountDeduct);
+        const entryVal = entryMoney(entry);
+        const money = entryVal.amt;
+        const deduct = entryVal.deduct;
         let isExcludedItem = excludedSpendingItems.has(entry.id);
         const isPOItem = ((entry.type && entry.type.toString().toUpperCase() === 'PO') || (entry.colF && entry.colF.toString().toUpperCase() === 'PO'));
 
         const hasColE = !!(entry.date && entry.date.toString().trim() !== "");
-        const hasColH = !!(entry.colF && entry.colF.toString().trim() !== "");
+        const hasColH = entryVal.settled;
         const hasColG = !!(entry.colE && entry.colE.toString().trim() !== "");
         let types = [];
         if (hasColE && !hasColH && !isPOItem) types.push('resNonPO');
@@ -2002,6 +2058,7 @@ function toggleSubTable(id, filterType = 'all', event = null) {
   if (deductSumEl) deductSumEl.innerText = sumDeduct.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+let tableFilterKey = '';
 function renderTable(q = "") {
   const tbody = document.getElementById('tableBody');
 
@@ -2013,6 +2070,59 @@ function renderTable(q = "") {
   // Status Toggle Filter (Column F)
   const tsValue = document.querySelector('input[name="tableStatus"]:checked')?.value || 'pending';
   const isCancelled = (e) => e.colF && e.colF.toString().includes("ยกเลิก");
+
+  // PO หลัก (ไม่มี .) ที่มีรายการตัดยอดย่อย: แสดงยอดคงเหลือ = เงินกัน - ตัดยอดย่อยทั้งหมด
+  const poRemainHtml = (e) => {
+    const remain = getPoRemain(e);
+    if (remain === null) return '';
+    return `<div style="font-size:10px; font-weight:700; color:#dc2626; white-space:nowrap; line-height:1.3;">(คงเหลือ ${remain.toLocaleString()})</div>`;
+  };
+
+  const rowTpl = (e) => {
+    const isCancelled = e.colF && e.colF.toString().includes("ยกเลิก");
+    let bgStyle = isCancelled ? "background-color: #fef2f2; opacity: 0.8;" : "";
+    
+    const isStamped = e.stampStatus === '✅';
+    const stampIcon = isStamped ? '<span title="ปั๊มตรายางแล้ว" style="color:#7c3aed; font-size:16px; vertical-align:middle; margin-right:4px;" class="material-symbols-outlined">approval</span>' : '';
+    return `
+        <tr class="table-row-clickable" oncontextmenu="event.preventDefault(); selectFromTable('${e.id}', event)" style="cursor:context-menu; ${bgStyle}">
+          <td style="text-align:center;" onclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">
+             <input type="checkbox" class="row-checkbox" data-id="${e.id}" data-amt="${e.amount || 0}" onchange="updateSelectedTotal()">
+          </td>
+          <td class="id-col" style="color:var(--primary); font-weight:700;">${stampIcon}#${e.id}</td>
+          <td style="text-align:center; font-size:12px;">${formatThaiDate(e.date)}</td>
+          <td style="text-align:center;"><span class="cat-badge" style="font-size:11px; padding:2px 8px; background:#eef2ff; color:#4338ca; border-radius:6px; font-weight:700;">${e.catCode || '-'}</span></td>
+          <td style="font-size:12px;">${e.refNo || '-'}</td>
+          <td><b>${e.name || '-'}</b></td>
+          <td style="text-align:center;"><span class="cat-badge" style="font-size:11px; padding:2px 6px; background:var(--primary-light); color:var(--primary-dark); border-radius:4px; font-weight:700;">${e.dept || '-'}</span></td>
+          <td style="width:auto; min-width:350px; text-align:left; font-size:13px; font-weight:600; color:#1e293b; line-height:1.5; white-space:normal; word-break:break-word; padding:10px 14px;">
+            ${((e.type && e.type.toString().toUpperCase() === 'PO') || (e.colF && e.colF.toString().toUpperCase() === 'PO')) ? '<span class="status-tag status-po" style="font-size:9px; padding:1px 4px; margin-right:4px;">PO</span>' : ''}
+            ${e.desc || ''}
+          </td>
+          <td style="text-align:center; font-weight:700; color:#059669; font-size:12px;">${e.reserveNumber || '-'}</td>
+          <td class="amt-col" style="color:var(--primary-dark);">${Number(e.amount || 0).toLocaleString()}${poRemainHtml(e)}</td>
+          <td class="amt-col" style="color:#c2410c;">${Number(e.amountDeduct || 0).toLocaleString()}</td>
+          <td style="white-space:nowrap; text-align:center;">
+            ${e.colE ? `
+              <span class="status-tag status-success" style="font-size:9px; padding:2px 4px; border-radius:4px; display:inline-block; margin-bottom:4px;">GF สำเร็จ</span><br>
+              <div style="font-size:10px; font-weight:600; color:var(--text-main);">${formatThaiDate(e.colE)}</div>
+              ${e.colF ? `<div style="font-size:9px; opacity:0.6; margin-top:2px;">(${e.colF})</div>` : ''}
+            ` : (e.amountDeduct && e.amountDeduct != 0 ? `
+              <span class="status-tag status-normal" style="font-size:9px; padding:2px 4px; border-radius:4px; display:inline-block; margin-bottom:4px;">ตัดยอดแล้ว</span><br>
+              <div style="font-size:10px; font-weight:600; color:var(--text-main);">${e.colF || '-'}</div>
+            ` : `
+              <span class="status-tag status-pending" style="font-size:9px; padding:2px 4px; border-radius:4px;">ยังไม่ตัดยอด</span>
+              ${e.colF && e.colF.toString().trim().toUpperCase() === 'PO' ? `<br><div style="font-size:10px; font-weight:600; color:var(--text-main); margin-top:4px;">PO</div>` : ''}
+            `)}
+          </td>
+        </tr>
+      `;
+  };
+
+  // เปลี่ยนตัวกรอง/แผน/คำค้น -> กลับไปหน้าแรก
+  const filterKey = JSON.stringify([tsValue, currentPlan, q, document.getElementById('groupToggle').checked,
+    ...['filterDept', 'filterCat', 'filterRemark', 'filterMonth'].map(f => document.getElementById(f)?.value || '')]);
+  if (filterKey !== tableFilterKey) { tableFilterKey = filterKey; tableCurrentPage = 1; }
 
   // Special: show only entries with no plan assignment
   if (tsValue === 'no-plan') {
@@ -2030,7 +2140,7 @@ function renderTable(q = "") {
 
     tbody.innerHTML = pagedData.length > 0
       ? pagedData.map(rowTpl).join('')
-      : '<tr><td colspan="11" style="text-align:center; padding:40px; color:var(--text-muted);">???????????</td></tr>';
+      : '<tr><td colspan="11" style="text-align:center; padding:40px; color:var(--text-muted);">ไม่มีรายการที่ยังไม่มีแผน</td></tr>';
 
     renderPaginationControls('tablePagination', totalPages, tableCurrentPage, (p) => { tableCurrentPage = p; renderTable(q); });
     return;
@@ -2144,54 +2254,6 @@ function renderTable(q = "") {
     });
   }
 
-  // PO หลัก (ไม่มี .) ที่มีรายการตัดยอดย่อย: แสดงยอดคงเหลือ = เงินกัน - ตัดยอดย่อยทั้งหมด
-  const poRemainHtml = (e) => {
-    const remain = getPoRemain(e);
-    if (remain === null) return '';
-    return `<div style="font-size:10px; font-weight:700; color:#dc2626; white-space:nowrap; line-height:1.3;">(คงเหลือ ${remain.toLocaleString()})</div>`;
-  };
-
-  const rowTpl = (e) => {
-    const isCancelled = e.colF && e.colF.toString().includes("ยกเลิก");
-    let bgStyle = isCancelled ? "background-color: #fef2f2; opacity: 0.8;" : "";
-    
-    const isStamped = e.stampStatus === '✅';
-    const stampIcon = isStamped ? '<span title="ปั๊มตรายางแล้ว" style="color:#7c3aed; font-size:16px; vertical-align:middle; margin-right:4px;" class="material-symbols-outlined">approval</span>' : '';
-    return `
-        <tr class="table-row-clickable" oncontextmenu="event.preventDefault(); selectFromTable('${e.id}', event)" style="cursor:context-menu; ${bgStyle}">
-          <td style="text-align:center;" onclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">
-             <input type="checkbox" class="row-checkbox" data-id="${e.id}" data-amt="${e.amount || 0}" onchange="updateSelectedTotal()">
-          </td>
-          <td class="id-col" style="color:var(--primary); font-weight:700;">${stampIcon}#${e.id}</td>
-          <td style="text-align:center; font-size:12px;">${formatThaiDate(e.date)}</td>
-          <td style="text-align:center;"><span class="cat-badge" style="font-size:11px; padding:2px 8px; background:#eef2ff; color:#4338ca; border-radius:6px; font-weight:700;">${e.catCode || '-'}</span></td>
-          <td style="font-size:12px;">${e.refNo || '-'}</td>
-          <td><b>${e.name || '-'}</b></td>
-          <td style="text-align:center;"><span class="cat-badge" style="font-size:11px; padding:2px 6px; background:var(--primary-light); color:var(--primary-dark); border-radius:4px; font-weight:700;">${e.dept || '-'}</span></td>
-          <td style="width:auto; min-width:350px; text-align:left; font-size:13px; font-weight:600; color:#1e293b; line-height:1.5; white-space:normal; word-break:break-word; padding:10px 14px;">
-            ${((e.type && e.type.toString().toUpperCase() === 'PO') || (e.colF && e.colF.toString().toUpperCase() === 'PO')) ? '<span class="status-tag status-po" style="font-size:9px; padding:1px 4px; margin-right:4px;">PO</span>' : ''}
-            ${e.desc || ''}
-          </td>
-          <td style="text-align:center; font-weight:700; color:#059669; font-size:12px;">${e.reserveNumber || '-'}</td>
-          <td class="amt-col" style="color:var(--primary-dark);">${Number(e.amount || 0).toLocaleString()}${poRemainHtml(e)}</td>
-          <td class="amt-col" style="color:#c2410c;">${Number(e.amountDeduct || 0).toLocaleString()}</td>
-          <td style="white-space:nowrap; text-align:center;">
-            ${e.colE ? `
-              <span class="status-tag status-success" style="font-size:9px; padding:2px 4px; border-radius:4px; display:inline-block; margin-bottom:4px;">GF สำเร็จ</span><br>
-              <div style="font-size:10px; font-weight:600; color:var(--text-main);">${formatThaiDate(e.colE)}</div>
-              ${e.colF ? `<div style="font-size:9px; opacity:0.6; margin-top:2px;">(${e.colF})</div>` : ''}
-            ` : (e.amountDeduct && e.amountDeduct != 0 ? `
-              <span class="status-tag status-normal" style="font-size:9px; padding:2px 4px; border-radius:4px; display:inline-block; margin-bottom:4px;">ตัดยอดแล้ว</span><br>
-              <div style="font-size:10px; font-weight:600; color:var(--text-main);">${e.colF || '-'}</div>
-            ` : `
-              <span class="status-tag status-pending" style="font-size:9px; padding:2px 4px; border-radius:4px;">ยังไม่ตัดยอด</span>
-              ${e.colF && e.colF.toString().trim().toUpperCase() === 'PO' ? `<br><div style="font-size:10px; font-weight:600; color:var(--text-main); margin-top:4px;">PO</div>` : ''}
-            `)}
-          </td>
-        </tr>
-      `;
-  };
-
   if (doGroup) {
     const totalPages = Math.ceil(groups.length / ITEMS_PER_PAGE);
     if (tableCurrentPage > totalPages) tableCurrentPage = totalPages;
@@ -2261,7 +2323,9 @@ function renderTable(q = "") {
       }
       return htmlStr;
     }).join('') : '<tr><td colspan="11" style="text-align:center; padding:40px; color:var(--text-muted);">ไม่พบข้อมูลในเงื่อนไขที่เลือก หรือ คอลัมน์ G ยังไม่มีเลขหนังสือ</td></tr>';
+    renderPaginationControls('tablePagination', totalPages, tableCurrentPage, (p) => { tableCurrentPage = p; renderTable(q); });
   } else {
+    renderPaginationControls('tablePagination', 1, 1, () => { });
     tbody.innerHTML = filtered.length > 0 ? filtered.map(rowTpl).join('') : '<tr><td colspan="11" style="text-align:center; padding:40px; color:var(--text-muted);">ไม่พบข้อมูลที่ตรงกับเงื่อนไข</td></tr>';
   }
 }
@@ -2422,13 +2486,7 @@ function computePlanPoolBalances(planKey) {
     if (e.colF && e.colF.toString().includes('ยกเลิก')) return;
     const pool = budgetPoolOfCatCode(e.catCode, planKey);
     if (!pool) return;
-    const amt = num(e.amount), deduct = num(e.amountDeduct);
-    const hasH = !!(e.colF && e.colF.toString().trim());
-    const isPO = (e.type || '').toString().toUpperCase().includes('PO');
-    // เหมือนสูตรหน้าแผนการใช้จ่าย
-    if (!hasH) out[pool].used += amt;          // เงินกัน / สัญญา PO ที่ยังไม่ลดยอด
-    else if (!isPO) out[pool].used += deduct;  // เบิกจ่ายลดยอดแล้ว
-    // PO ที่ลดยอดแล้ว: ยอดอยู่ในตัว PO หลักแล้ว ไม่นับซ้ำ
+    out[pool].used += entryMoney(e).used;   // สูตรเดียวกับหน้าแผนการใช้จ่าย
   });
 
   Object.values(out).forEach(o => o.remain = o.budget - o.used);
@@ -2604,7 +2662,7 @@ function doAction(act) {
 
   if (act === 'assign-plan') {
     let selectedIds = [];
-    const checked = document.querySelectorAll('.row-checkbox:checked');
+    const checked = document.querySelectorAll('.app-view.active .row-checkbox:checked');
     if (checked.length > 0) {
       checked.forEach(cb => selectedIds.push(String(cb.dataset.id)));
       if (selectedId && !selectedIds.includes(String(selectedId))) {
@@ -2950,6 +3008,7 @@ document.getElementById('reserveForm').onsubmit = async (e) => {
         const id = key.split('_')[1];
         if (rawData[`amount_${id}`] && parseFloat(rawData[`amount_${id}`]) > 0) {
           rowsToSubmit.push({
+            _rowId: id,
             ...baseData,
             col: rawData[`col_${id}`],
             catCode: rawData[`catCode_${id}`],
@@ -2970,15 +3029,28 @@ document.getElementById('reserveForm').onsubmit = async (e) => {
     let successCount = 0;
     let lastNewId = '';
     
-    for (const rowData of rowsToSubmit) {
+    const failedRows = [];
+    for (const { _rowId, ...rowData } of rowsToSubmit) {
       const r = await call('submitReserve', rowData);
       if (r?.success) {
         successCount++;
         lastNewId = r.id;
-      }
+        // แถวที่บันทึกแล้วเอาออกจากฟอร์มทันที กันบันทึกซ้ำ
+        const saved = e.target.querySelector(`[name="amount_${_rowId}"]`)?.closest('.reserve-row');
+        if (saved && rowsToSubmit.length > 1) saved.remove();
+      } else failedRows.push(rowData);
     }
 
-    if (successCount > 0) {
+    if (successCount > 0 && failedRows.length > 0) {
+      await init();
+      Swal.fire({
+        icon: 'warning',
+        title: `บันทึกได้ ${successCount} จาก ${rowsToSubmit.length} รายการ`,
+        html: 'รายการต่อไปนี้<b>ยังไม่ได้รับการยืนยันว่าบันทึกแล้ว</b> และยังอยู่ในฟอร์ม<br><div style="text-align:left; margin:10px 0;">' +
+          failedRows.map(f => `• ${escStampHtml(f.desc.slice(0, 80))} — ${Number(f.amount).toLocaleString()} บาท`).join('<br>') +
+          '</div>กรุณาตรวจในรายการรออนุมัติแผนก่อนกดบันทึกอีกครั้ง'
+      });
+    } else if (successCount > 0) {
       e.target.reset();
       document.getElementById('reserveRowsContainer').innerHTML = '';
       reserveRowCount = 0;
@@ -3004,7 +3076,7 @@ document.getElementById('reserveForm').onsubmit = async (e) => {
         showConfirmButton: false
       });
     } else {
-      Swal.fire('เกิดข้อผิดพลาด', 'ไม่สามารถบันทึกข้อมูลได้', 'error');
+      Swal.fire('เกิดข้อผิดพลาด', 'ไม่สามารถบันทึกข้อมูลได้ ข้อมูลยังอยู่ในฟอร์ม', 'error');
     }
   } catch (error) {
     Swal.fire('เกิดข้อผิดพลาด', error.message || 'ไม่สามารถบันทึกข้อมูลได้', 'error');
@@ -3021,7 +3093,7 @@ document.getElementById('cancelForm').onsubmit = async (e) => { e.preventDefault
 document.getElementById('offsetForm').onsubmit = async (e) => { e.preventDefault(); const r = await call('submitOffset', Object.fromEntries(new FormData(e.target))); if (r?.success) { showModal('สำเร็จ', 'หักล้างเรียบร้อย ID: ' + r.id); setView('table'); init(); e.target.reset(); } };
 
 
-document.getElementById('editForm').onsubmit = async (e) => { e.preventDefault(); const data = Object.fromEntries(new FormData(e.target)); const r = await call('submitUpdate', data); if (r?.success) { showModal('สำเร็จ', 'แก้ไขข้อมูลเรียบร้อย' + (data.id ? ' ID: ' + data.id : '')); setView('table'); init(); e.target.reset(); } };
+document.getElementById('editForm').onsubmit = async (e) => { e.preventDefault(); const data = Object.fromEntries(new FormData(e.target)); if (data.letterDate === document.getElementById('eDate').dataset.orig) delete data.letterDate; /* ไม่ได้แก้วันที่ = ไม่เขียนทับ */ const r = await call('submitUpdate', data); if (r?.success) { showModal('สำเร็จ', 'แก้ไขข้อมูลเรียบร้อย' + (data.id ? ' ID: ' + data.id : '')); setView('table'); init(); e.target.reset(); } };
 document.getElementById('reserveDeductForm').onsubmit = async (e) => { e.preventDefault(); const data = Object.fromEntries(new FormData(e.target)); data.col = data.cat; data.plan = ''; data.type = 'Normal'; const r = await call('submitReserveAndDeduct', data); if (r?.success) { showModal('สำเร็จ', 'บันทึกรายการด่วนเรียบร้อย ID: ' + r.id); init(); e.target.reset(); } };
 
 
@@ -3463,6 +3535,40 @@ function dashForecastSeries(actual, pendingGF, alloc, cur) {
   return fc;
 }
 
+// หาชื่อรายการงบในแผนจากรหัสหมวด (B1 -> "ค่าเบี้ยเลี้ยงที่พักพาหนะ")
+function resolvePlanItem(catCode, itemNames, planKey) {
+  const code = (catCode || '').toString().trim();
+  if (!code) return 'ไม่ระบุหมวด';
+  const hit = itemNames.find(k => k.trim() === code || k.split('-')[0].trim() === code);
+  if (hit) return hit;
+  for (const cfg of [PLAN_CATEGORIES[planKey], PLAN_CATEGORIES['default']].filter(Boolean)) {
+    for (const grp of cfg) {
+      const o = (grp.options || []).find(x => x.code === code || x.text === code);
+      if (!o) continue;
+      const name = o.text.includes('-') ? o.text.substring(o.text.indexOf('-') + 1).trim() : o.text;
+      return itemNames.find(k => k.trim() === name) || name;
+    }
+  }
+  return code;
+}
+
+// งบและรายการของแผนสำหรับ Dashboard — ฐานเดียวกับหน้าแผนการใช้จ่าย
+// (งบลงทุน/ครุภัณฑ์/รายจ่ายอื่น ใช้ข้อมูลจากระบบสัญญาและต่างประเทศ)
+function getPlanLedger(p) {
+  const summary = {}, groupMap = {}, items = {};
+  (p.budgets || []).forEach(b => {
+    if (isExternalBudgetGroup(b.group)) return;
+    if (!items[b.item]) items[b.item] = 0;
+    items[b.item] += parseSafeFloat(b.allocated) + parseSafeFloat(b.increase) - parseSafeFloat(b.decrease);
+  });
+  const own = cache.entries.filter(e => e.plan === p.shortName && e.date && !(e.colF && e.colF.toString().includes('ยกเลิก')));
+  const ext = buildContractEntriesForPlan(p.shortName, summary, groupMap).concat(buildForeignEntriesForPlan(p.shortName, summary, groupMap));
+  Object.keys(summary).forEach(k => { items[k] = (items[k] || 0) + summary[k].afterAdj; });
+  const names = Object.keys(items);
+  const entries = own.concat(ext).map(e => ({ ...e, money: entryMoney(e), itemName: resolvePlanItem(e.catCode, names, p.shortName) }));
+  return { items, entries, alloc: names.reduce((s, k) => s + items[k], 0) };
+}
+
 function renderDashboardCharts() {
   if (!cache || !cache.plans || !cache.entries) return;
   if (typeof Chart === 'undefined') return;
@@ -3490,30 +3596,26 @@ function renderDashboardCharts() {
   }
   const selPlan = window.dashPlanSel || 'ALL';
   const plans = cache.plans.filter(p => selPlan === 'ALL' || p.shortName === selPlan).map(p => {
-    let alloc = 0;
-    (p.budgets || []).forEach(b => { alloc += (b.allocated || 0) + (b.increase || 0) - (b.decrease || 0); });
-    return { name: p.shortName, color: p.color || p.themeColor || '#3b82f6', alloc, R: 0, D: 0, G: 0, gfMonthly: new Array(12).fill(0), resMonthly: new Array(12).fill(0) };
+    const ledger = getPlanLedger(p);
+    const alloc = ledger.alloc;
+    return { ledger, name: p.shortName, color: p.color || p.themeColor || '#3b82f6', alloc, R: 0, D: 0, G: 0, gfMonthly: new Array(12).fill(0), resMonthly: new Array(12).fill(0) };
   });
-  const planMap = {};
-  plans.forEach(p => { planMap[p.name] = p; });
-
+  // R = ยอดที่ใช้งบ (กันค้าง + จ่ายจริง), D = ตัดยอดแล้ว, G = ลง GF แล้ว
   const catMap = {};
-  cache.entries.forEach(e => {
-    const p = planMap[e.plan];
-    if (!p || isCancelled(e)) return;
-    const amt = parseSafeFloat(e.amount || 0);
-    const deduct = parseSafeFloat(e.amountDeduct || 0);
-    p.R += amt;
-    p.D += deduct;
-    if (e.colE && deduct) {
-      p.G += deduct;
-      const gi = dashFiscalIdx(e.colE, e.month);
-      if (gi >= 0) p.gfMonthly[gi] += deduct;
+  plans.forEach(p => p.ledger.entries.forEach(e => {
+    const m = e.money;
+    const ded = m.settled ? m.deduct : 0;
+    p.R += m.used;
+    p.D += ded;
+    if (e.colE && ded) {
+      p.G += ded;
+      const gi = dashFiscalIdx(formatThaiDate(e.colE), e.month);
+      if (gi >= 0) p.gfMonthly[gi] += ded;
     }
-    const ri = dashFiscalIdx(e.date);
-    if (ri >= 0 && amt > 0) p.resMonthly[ri] += amt;
-    if (e.catCode) catMap[e.catCode] = (catMap[e.catCode] || 0) + amt;
-  });
+    const ri = dashFiscalIdx(formatThaiDate(e.date));
+    if (ri >= 0 && m.amt > 0) p.resMonthly[ri] += m.amt;
+    if (m.used) catMap[e.itemName] = (catMap[e.itemName] || 0) + m.used;
+  }));
 
   // ---- 2. คาดการณ์รายแผน แล้วรวม ----
   const gfActual = new Array(12).fill(0);
@@ -3775,35 +3877,44 @@ function renderDashboardDetails() {
 
   const selPlan = window.dashPlanSel || 'ALL';
   const plans = cache.plans.filter(p => selPlan === 'ALL' || p.shortName === selPlan);
-  const names = new Set(plans.map(p => p.shortName));
-  const entries = cache.entries.filter(e => names.has(e.plan) && !isCancelled(e));
+  const ledgers = plans.map(getPlanLedger);
+  const entries = ledgers.flatMap(l => l.entries);
 
   // ---- หมวดงบ (ตามรายการงบของแผน) ----
   const items = {};
-  plans.forEach(p => (p.budgets || []).forEach(b => {
-    const k = b.item;
-    if (!items[k]) items[k] = { item: k, group: b.group || 'อื่นๆ', alloc: 0, R: 0, G: 0 };
-    items[k].alloc += (b.allocated || 0) + (b.increase || 0) - (b.decrease || 0);
-  }));
+  const itemOf = k => items[k] || (items[k] = { item: k, alloc: 0, R: 0, G: 0 });
+  ledgers.forEach(l => Object.keys(l.items).forEach(k => { itemOf(k).alloc += l.items[k]; }));
   // ---- ฝ่าย + ค้างท่อ ----
   const depts = {};
   const pending = [];
   const now = new Date();
+  // ยอดตัดของ PO แต่ละใบ (รายการย่อย 12.1, 12.2 ... หรือ CT1-PAY-1 ของระบบสัญญา)
+  const poKey = id => String(id).split('.')[0].replace(/-(PO|PAY.*)$/, '');
+  const paidByPo = {};
+  entries.forEach(e => { if (e.money.isPO && e.money.settled) { const k = poKey(e.id); paidByPo[k] = (paidByPo[k] || 0) + e.money.deduct; } });
+  const poPaid = e => {   // หักจากใบหลักก่อน เหลือค่อยหักจากกันเงินเพิ่ม
+    const k = poKey(e.id), take = Math.min(paidByPo[k] || 0, e.money.amt);
+    paidByPo[k] = (paidByPo[k] || 0) - take;
+    return take;
+  };
   entries.forEach(e => {
-    const amt = parseSafeFloat(e.amount || 0);
-    const ded = parseSafeFloat(e.amountDeduct || 0);
-    const gf = !!e.colE && ded > 0;
-    if (items[e.catCode]) { items[e.catCode].R += amt; if (gf) items[e.catCode].G += ded; }
-    const d = (e.dept || 'ไม่ระบุ').toString().trim() || 'ไม่ระบุ';
+    const m = e.money;
+    const ded = m.settled ? m.deduct : 0;
+    const gfAmt = e.colE ? ded : 0;
+    const it = itemOf(e.itemName);
+    it.R += m.used; it.G += gfAmt;
+    const d = (e.dept || 'ไม่ระบุ').toString().replace(/\.+$/, '').trim() || 'ไม่ระบุ';
     if (!depts[d]) depts[d] = { R: 0, G: 0, pend: 0 };
-    depts[d].R += amt;
-    if (gf) depts[d].G += ded;
-    const open = amt - (gf ? ded : 0);
-    if (amt > 0 && open > 0) {
-      depts[d].pend += open;
-      const dt = dashParseThaiDate(e.date);
+    depts[d].R += m.used;
+    depts[d].G += gfAmt;
+    depts[d].pend += m.used - gfAmt;
+    // ยอดค้าง: PO หลัก = คงเหลือหลังหักตัดยอดย่อย, รายการอื่น = ยอดกันหรือยอดตัดที่ยังไม่ลง GF
+    let open = m.settled ? (gfAmt ? 0 : m.deduct) : m.amt;
+    if (m.isPO && !m.settled) open -= poPaid(e);
+    if (open > 0.005) {
+      const dt = dashParseThaiDate(formatThaiDate(e.date));
       const days = dt ? Math.max(0, Math.floor((now - dt) / 86400000)) : -1;
-      pending.push({ id: e.id, dept: d, name: e.name, desc: e.desc, open, days, stage: ded > 0 ? 'รอ GF' : 'ยังไม่ตัดยอด', plan: e.plan });
+      pending.push({ id: e.id, dept: d, name: e.name, desc: e.desc, open, days, stage: m.settled ? 'รอ GF' : 'ยังไม่ตัดยอด', plan: e.plan });
     }
   });
 
@@ -3957,6 +4068,8 @@ function renderDashboardDetails() {
 }
 
 function renderSummaryReport() {
+  loadContractsForSpending(false);
+  loadForeignForSpending(false);
   try { renderDashboardCharts(); renderDashboardDetails(); } catch (err) { console.error('Dashboard error:', err); }
 }
 
@@ -4630,7 +4743,11 @@ function processGfExcelFile(file, mode) {
             const cell_ref = XLSX.utils.encode_cell({ c, r });
             const cell = worksheet[cell_ref];
             let cellValue = '';
-            if (cell) {
+            if (cell && cell.v instanceof Date) {
+              // วันที่จริงใน Excel: ใช้ค่าวันที่ ไม่ใช้ข้อความที่แสดง (อาจเป็น เดือน/วัน/ปี)
+              const dv = new Date(cell.v.getTime() + 3600000); // ชดเชยเศษนาทีของไลบรารีอ่าน Excel
+              cellValue = `${dv.getFullYear()}-${dv.getMonth() + 1}-${dv.getDate()}`;
+            } else if (cell) {
               if (cell.w) cellValue = cell.w;
               else if (cell.v !== undefined) cellValue = String(cell.v);
 
@@ -4741,6 +4858,22 @@ function addLeadingZeros(value) {
   return value;
 }
 
+// วันที่จากไฟล์ GF -> yyyy-MM-dd (ค.ศ.)  เช่น 04/12/69, 4/12/2569, 2569-12-4 -> 2026-12-04
+function normalizeGfDate(v) {
+  const s = String(v == null ? '' : v).trim();
+  let y, mo, d, m;
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4}|\d{2})$/))) {
+    d = +m[1]; mo = +m[2]; y = +m[3];
+    if (m[3].length === 2) y += y >= 50 ? 2500 : 2000;
+  } else return v;
+  if (y >= 2400) y -= 543;
+  else if (y >= 1950 && y < 2000) y += 57;   // พ.ศ. 2 หลักที่ Excel อ่านเป็น 19xx
+  const t = new Date(y, mo - 1, d);
+  if (t.getMonth() !== mo - 1 || t.getDate() !== d) return v;
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
 function findGfMatches() {
   try {
     showGfStatus('กำลังค้นหาการจับคู่ระหว่างข้อมูล...', 'progress');
@@ -4799,6 +4932,8 @@ function findGfMatches() {
       if (excelMatchValue === undefined || excelMatchValue === null || excelMatchValue === "" || valueToUse === undefined || valueToUse === null || valueToUse === "") {
         continue;
       }
+
+      valueToUse = normalizeGfDate(valueToUse);
 
       // กรองเอาเฉพาะข้อมูลที่มีฟอร์มแบบ 69-05-00001 (XX-XX-XXXXX)
       const excelStrForCheck = addLeadingZeros(String(excelMatchValue).trim());
@@ -5198,7 +5333,7 @@ function renderPendingPlanView() {
   tbody.innerHTML = pendingEntries.map(e => `
     <tr class="table-row-clickable" oncontextmenu="event.preventDefault(); selectFromTable('${e.id}', event)" style="cursor:context-menu;">
       <td style="text-align:center;" onclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">
-         <input type="checkbox" class="row-checkbox" data-amt="${e.amount || 0}" onchange="updateSelectedTotal()">
+         <input type="checkbox" class="row-checkbox" data-id="${e.id}" data-amt="${e.amount || 0}" onchange="updateSelectedTotal()">
       </td>
       <td class="id-col" style="color:var(--primary); font-weight:700;">#${e.id}</td>
       <td style="text-align:center; font-size:12px;">${formatThaiDate(e.date)}</td>
@@ -5253,52 +5388,34 @@ function assignPlanForId(id) {
 function ThaiBahtText(num) {
   if (num === null || num === undefined || num === "" || isNaN(num)) return "........................................................................................................";
   num = parseFloat(num);
-  if (num === 0) return "ศูนย์บาทถ้วน";
+  const [baht, satang] = Math.abs(num).toFixed(2).split(".");
+  if (Number(baht) === 0 && Number(satang) === 0) return "ศูนย์บาทถ้วน";
 
-  const numbers = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"];
-  const units = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน", "ล้าน"];
-
-  let split = num.toFixed(2).split(".");
-  let baht = split[0];
-  let satang = split[1];
-
-  let bahtStr = "";
-  let len = baht.length;
-
-  for (let i = 0; i < len; i++) {
-    let digit = parseInt(baht.charAt(i));
-    let pos = len - i - 1;
-    if (digit !== 0) {
-      if (pos % 6 === 1 && digit === 1) {
-        bahtStr += "สิบ";
-      } else if (pos % 6 === 1 && digit === 2) {
-        bahtStr += "ยี่สิบ";
-      } else if (pos % 6 === 0 && digit === 1 && len > 1 && baht.charAt(i - 1) !== "0") {
-        bahtStr += "เอ็ด";
-      } else {
-        bahtStr += numbers[digit] + units[pos % 6];
-      }
+  const digits = ["", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"];
+  const units = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน"];
+  // อ่านทีละ 6 หลัก แล้วต่อด้วย "ล้าน"
+  const read = (s) => {
+    s = s.replace(/^0+/, "");
+    if (!s) return "";
+    if (s.length > 6) return read(s.slice(0, -6)) + "ล้าน" + readSix(s.slice(-6), true);
+    return readSix(s, false);
+  };
+  const readSix = (s, hasHigher) => {
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+      const d = Number(s[i]), pos = s.length - i - 1;
+      if (!d) continue;
+      if (pos === 1) out += (d === 1 ? "" : d === 2 ? "ยี่" : digits[d]) + "สิบ";
+      else if (pos === 0 && d === 1 && (hasHigher || out)) out += "เอ็ด";
+      else out += digits[d] + units[pos];
     }
-  }
+    return out;
+  };
 
-  bahtStr += "บาท";
-  if (parseInt(satang) === 0) {
-    bahtStr += "ถ้วน";
-  } else {
-    let sLen = satang.length;
-    for (let i = 0; i < sLen; i++) {
-      let digit = parseInt(satang.charAt(i));
-      let pos = sLen - i - 1;
-      if (digit !== 0) {
-        if (pos === 1 && digit === 1) bahtStr += "สิบ";
-        else if (pos === 1 && digit === 2) bahtStr += "ยี่สิบ";
-        else if (pos === 0 && digit === 1 && satang.charAt(0) !== "0") bahtStr += "เอ็ด";
-        else bahtStr += numbers[digit] + (pos === 1 ? "สิบ" : "");
-      }
-    }
-    bahtStr += "สตางค์";
-  }
-  return bahtStr;
+  let text = num < 0 ? "ลบ" : "";
+  if (Number(baht) > 0) text += read(baht) + "บาท";
+  text += Number(satang) > 0 ? read(satang) + "สตางค์" : "ถ้วน";
+  return text;
 }
 
 function toThaiDigits(str) {
@@ -5606,13 +5723,14 @@ function onStampPlanSelectChange(planKey) {
 }
 
 async function saveStampSettings(planKey, stampData) {
+  const res = await call('saveStampSettings', { planKey, stampData });
+  if (!res || !res.success) return;   // call() แจ้งข้อผิดพลาดให้แล้ว
+
   if (!cache.stampSettings) cache.stampSettings = {};
   cache.stampSettings[planKey] = stampData;
   try {
     localStorage.setItem('stamp_settings_' + planKey, JSON.stringify(stampData));
   } catch (e) { }
-
-  const res = await call('saveStampSettings', { planKey, stampData });
 
   Swal.fire({
     icon: 'success',
@@ -5628,7 +5746,7 @@ function openStampOnlineFromSelected(fromSidebar = false, id = null) {
   closeActionMenu();
 
   let selectedIds = [];
-  const checked = document.querySelectorAll('.row-checkbox:checked');
+  const checked = document.querySelectorAll('.app-view.active .row-checkbox:checked');
   if (checked.length > 0) {
     checked.forEach(cb => selectedIds.push(String(cb.dataset.id)));
     if (id && !selectedIds.includes(String(id))) {
@@ -5686,7 +5804,7 @@ function openPrintPlanModal(id = null, opts = {}) {
   if (Array.isArray(opts.ids)) {
     selectedIds = opts.ids.map(String);
   } else {
-  const checked = document.querySelectorAll('.row-checkbox:checked');
+  const checked = document.querySelectorAll('.app-view.active .row-checkbox:checked');
   if (checked.length > 0) {
     checked.forEach(cb => selectedIds.push(String(cb.dataset.id)));
     // If user right-clicked a row not in selection, add it to the group
@@ -6271,7 +6389,7 @@ function renderPendingPlanView() {
         onmouseover="this.style.background='#f0f9ff'"
         onmouseout="this.style.background='${isPO ? '#fffbeb' : ''}'" oncontextmenu="event.preventDefault(); selectFromTable('${e.id}', event)" class="table-row-clickable">
       <td style="text-align:center; width:40px;">
-        <input type="checkbox" class="row-checkbox" data-amt="${e.amount || 0}"
+        <input type="checkbox" class="row-checkbox" data-id="${e.id}" data-amt="${e.amount || 0}"
           onchange="updateSelectedTotal()">
       </td>
       <td style="text-align:center; font-weight:800; color:var(--primary); font-size:13px;">#${e.id}</td>
@@ -6393,11 +6511,11 @@ function renderPaginationControls(containerId, totalPages, currentPage, onPageCh
     return;
   }
   let html = '';
-  html += '<button class="page-btn" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(1)"><<</button>';
-  html += '<button class="page-btn" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + (currentPage - 1) + ')"><</button>';
-  html += '<span class="page-info">???? ' + currentPage + ' ??? ' + totalPages + '</span>';
-  html += '<button class="page-btn" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + (currentPage + 1) + ')">></button>';
-  html += '<button class="page-btn" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + totalPages + ')">>></button>';
+  html += '<button class="page-btn" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(1)">«</button>';
+  html += '<button class="page-btn" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + (currentPage - 1) + ')">‹</button>';
+  html += '<span class="page-info">หน้า ' + currentPage + ' / ' + totalPages + '</span>';
+  html += '<button class="page-btn" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + (currentPage + 1) + ')">›</button>';
+  html += '<button class="page-btn" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="window.__page_'+containerId+'(' + totalPages + ')">»</button>';
   
   container.innerHTML = html;
   window['__page_' + containerId] = onPageChange;

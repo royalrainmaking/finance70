@@ -607,6 +607,10 @@ async function fetchProjects() {
                 p.notes = p.notes || {};
                 p.dates.inspection = (p.notes && p.notes.date_inspection) ? p.notes.date_inspection : '';
                 p.dates.payment = (p.notes && p.notes.date_payment) ? p.notes.date_payment : '';
+                // ชีตส่งวันที่มาเป็น 2569-12-03 -> แปลงเป็น 03/12/2569 ให้ตรงกับที่ระบบใช้
+                Object.keys(p.dates).forEach(k => {
+                    if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(p.dates[k] || '')) p.dates[k] = toThaiDate(toISODate(p.dates[k]));
+                });
                 if ((!p.notes.disbursements || !p.notes.disbursements.length) && (p.disbursed > 0 || (p.notes && (p.notes.gfRefNo || p.notes.gfDate)))) {
                     p.notes.disbursements = [{
                         id: '1',
@@ -1096,6 +1100,14 @@ function printProjectSummary() {
 
 function parseThaiDate(thaiDateStr) {
     if (!thaiDateStr) return null;
+    thaiDateStr = String(thaiDateStr);
+
+    // yyyy-MM-dd จากชีต (ปีอาจเป็น พ.ศ. เช่น 2569-12-03)
+    const iso = thaiDateStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (iso) {
+        const isoYear = parseInt(iso[1], 10);
+        return new Date(isoYear > 2400 ? isoYear - 543 : isoYear, parseInt(iso[2], 10) - 1, parseInt(iso[3], 10));
+    }
 
     // Check if it's an auto-corrupted Date object from Google Sheets (e.g. "Thu Apr 03 1969")
     if (thaiDateStr.includes('GMT') || thaiDateStr.includes('T') || thaiDateStr.length > 20) {
@@ -1660,6 +1672,8 @@ async function updateSingleStep(stepKey) {
     // ไม่บล็อกการกดใดๆ ทั้งสิ้น
 
     const currentIsoDate = toISODate(project.dates[stepKey]);
+    const currentRaw = (project.dates[stepKey] || '').toString().trim();   // อาจเป็นข้อความ เช่น 'เรียบร้อย'
+    const hasStepData = !!(currentRaw || (project.notes && project.notes[stepKey]) || (stepKey === 'signed' && project.notes && project.notes.contractNo));
 
     let extraInputHtml = '';
     let currentContractNo = (project.notes && project.notes.contractNo) ? project.notes.contractNo : '';
@@ -1679,14 +1693,14 @@ async function updateSingleStep(stepKey) {
                 <label style="display:block; margin-bottom:5px; font-weight:600; color:#555; font-size:14px;">หมายเหตุ</label>
                 <input type="text" id="swal-note" class="swal2-input" placeholder="เว้นว่างได้ หรือระบุสถานะ..." value="${(project.notes && project.notes[stepKey]) || ''}" style="width: 100%; margin: 0; font-size:14px; height: 40px;">
                 ${extraInputHtml}
-                <div style="margin-top:15px; font-size:12px; color:#888;">* หากต้องการถอยขั้นตอน (Reset) ให้ล้างวันที่ให้ว่างแล้วกดบันทึก</div>
+                <div style="margin-top:15px; font-size:12px; color:#888;">* หากต้องการถอยขั้นตอน (Reset) ให้กดปุ่ม "ล้างขั้นตอนนี้และขั้นถัดไป" — ถ้าเว้นวันที่ว่าง ระบบจะคงสถานะเดิมไว้</div>
             </div>
         `,
         focusConfirm: false,
         showCancelButton: true,
-        showDenyButton: !!currentIsoDate,
+        showDenyButton: hasStepData,
         confirmButtonText: 'บันทึก',
-        denyButtonText: 'ล้างข้อมูลขั้นตอนนี้',
+        denyButtonText: 'ล้างขั้นตอนนี้และขั้นถัดไป',
         cancelButtonText: 'ยกเลิก',
         customClass: {
             denyButton: 'swal2-deny-custom'
@@ -1719,7 +1733,7 @@ async function updateSingleStep(stepKey) {
             }
         },
         preDeny: () => {
-            return { date: '', note: '', contractNo: '' };
+            return { clear: true, date: '', note: '', contractNo: '' };
         },
         preConfirm: () => {
             const rawDate = document.getElementById('swal-date').value;
@@ -1732,23 +1746,28 @@ async function updateSingleStep(stepKey) {
     });
 
     if (formValues) {
-        // Allow empty date for 'signed' if there's contact info or notes
-        if (formValues.date.trim() === '' && (stepKey !== 'signed' || (formValues.note.trim() === '' && (!formValues.contractNo || formValues.contractNo.trim() === '')))) {
+        if (!project.notes) project.notes = {};
+        // ล้างเฉพาะเมื่อกดปุ่มล้างเท่านั้น (เว้นวันที่ว่าง = ไม่เปลี่ยนวันที่/สถานะเดิม)
+        if (formValues.clear) {
             for (let i = idx; i < order.length; i++) {
                 project.dates[order[i]] = '';
                 if (project.notes) project.notes[order[i]] = '';
             }
             if (stepKey === 'signed' && project.notes) project.notes.contractNo = '';
         } else {
-            // Auto-complete ขั้นตอนก่อนหน้าทั้งหมดที่ยังไม่ได้กรอก ให้เป็น 'เรียบร้อย'
-            for (let i = 0; i < idx; i++) {
-                const k = order[i];
-                if (!project.dates[k] || project.dates[k] === '-' || project.dates[k].includes('รอ')) {
-                    project.dates[k] = 'เรียบร้อย';
+            const newDate = formValues.date.trim() || currentRaw;
+            const reached = newDate !== '' || (stepKey === 'signed' && ((formValues.contractNo || '').trim() !== '' || formValues.note.trim() !== ''));
+            // Auto-complete ขั้นตอนก่อนหน้าทั้งหมดที่ยังไม่ได้กรอก ให้เป็น 'เรียบร้อย' (เฉพาะเมื่อขั้นนี้ดำเนินการแล้ว)
+            if (reached) {
+                for (let i = 0; i < idx; i++) {
+                    const k = order[i];
+                    if (!project.dates[k] || project.dates[k] === '-' || project.dates[k].includes('รอ')) {
+                        project.dates[k] = 'เรียบร้อย';
+                    }
                 }
             }
 
-            project.dates[stepKey] = formValues.date;
+            project.dates[stepKey] = newDate;
             if (!project.notes) project.notes = {};
             project.notes[stepKey] = formValues.note;
             if (formValues.contractNo !== null) project.notes.contractNo = formValues.contractNo;

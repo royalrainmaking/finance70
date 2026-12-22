@@ -622,7 +622,17 @@ async function saveStampedPdf() {
       if (!stamped.includes(sid)) {
         stamped.push(sid);
         localStorage.setItem('stampedItems', JSON.stringify(stamped));
-        if (typeof renderTable === 'function') renderTable();
+      }
+      // บันทึกสถานะ "ปั๊มแล้ว" ลงชีต (คอลัมน์ T) เหมือนการพิมพ์ตรายาง
+      var stampRes = await call('updateStampStatus', { ids: sid, status: '✅' });
+      if (stampRes && stampRes.success) {
+        var stampIds = sid.split(',');
+        cache.entries.forEach(function (x) { if (stampIds.indexOf(String(x.id)) >= 0) x.stampStatus = '✅'; });
+      }
+      if (typeof renderTable === 'function') renderTable();
+      if (!stampRes || !stampRes.success) {
+        Swal.fire('ดาวน์โหลด PDF แล้ว แต่บันทึกสถานะไม่สำเร็จ', 'ไฟล์ PDF ใช้งานได้ตามปกติ แต่สถานะ "ปั๊มแล้ว" ยังไม่ถูกบันทึกลงชีต', 'warning');
+        return;
       }
     }
 
